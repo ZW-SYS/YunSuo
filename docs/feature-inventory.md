@@ -20,18 +20,18 @@
 | 链接过期刷新（Refresh link / 浏览器刷新） | 替换链接继续下 | P1 / P3 | 🟡 直接替换已做；浏览器刷新待 P3 |
 | 无限重试 / 不可恢复也重试 | Retry settings | P1 | ✅ |
 | 并发任务数（最多 30） | — | P1 | ✅ |
-| 全局限速、按任务限速、每日流量上限 | Daily download limit | P1 / P2 | 🟡 限速已做；流量上限 P2 |
+| 全局限速、按任务限速、每日流量上限 | Daily download limit | P1 / P2 | ✅ v0.2 |
 | 代理 HTTP / SOCKS5（含认证） | — | P1 | ✅ |
 | 自定义请求头、Cookie、Referer、UA（手机/电脑） | — | P1 | ✅ |
 | Basic 认证（含无密码） | v15.0 | P1 | ✅（URL 里的 user:pass） |
 | 校验和 MD5 / SHA-1 / SHA-256，剪贴板比对 | Download properties | P1 | ✅ |
 | 平均速度、下载属性 | v15.4 | P1 | ✅ |
-| 按域名设置分块数 | Other stuffs | P2 | ⬜ |
+| 按域名设置分块数 | Other stuffs | P2 | ✅ v0.2 |
 | 同名文件：自动改名 / 覆盖 / 跳过 | v15.4、v20 | P1 | ✅ 自动改名 |
-| 导出/导入未完成任务（.1dm 文件） | v5.5.1 | P2 | ⬜ |
-| 下载诊断日志 | v20 | P2 | ⬜ |
-| 下完移动到其他目录、移除记录 | Automation | P2 | ⬜ |
-| 全部完成后：退出 / 关 Wi-Fi | Automation | P2 | ⬜ |
+| 导出/导入未完成任务（.1dm 文件） | v5.5.1 | P2 | ✅ v0.2（JSON） |
+| 下载诊断日志 | v20 | P2 | ✅ v0.2（内存，可复制） |
+| 下完移动到其他目录、移除记录 | Automation | P2 | ✅ v0.2 |
+| 全部完成后：退出 / 关 Wi-Fi | Automation | P2 | 🟡 v0.2 退出；Android 10+ 不允许应用关 Wi-Fi |
 | 仅 Wi-Fi 下载 | — | P1 | ✅ |
 | 唤醒锁 / Wi-Fi 锁 | Advanced | P1 | ✅ |
 | 被系统杀后自动恢复下载 | v20 | P1 | ✅（服务重启后续传） |
@@ -40,11 +40,11 @@
 ## 2. 流媒体与特殊来源（P2）
 | 功能 | 状态 |
 |---|---|
-| m3u8（HLS）下载、AES-128 解密、手动 key/iv（m3u8_key_base64） | ⬜ |
-| MP-DASH 下载 | ⬜ |
-| 音视频分离合并（FFmpeg） | ⬜ |
+| m3u8（HLS）下载、AES-128 解密、手动 key/iv（m3u8_key_base64） | ✅ v0.2（多分片并发，选清晰度，独立音轨） |
+| MP-DASH 下载 | ✅ v0.2（SegmentTemplate/Timeline/List/Base；不支持直播与 DRM） |
+| 音视频分离合并（FFmpeg） | ✅ v0.2（系统 MediaMuxer 无损封装，不打包 FFmpeg） |
 | 强制合并缺块的 m3u8 | ⬜ |
-| BT：种子、磁力、info hash、选文件/优先级、PeX、Tracker 列表、IP 过滤 | ⬜（libtorrent4j） |
+| BT：种子、磁力、info hash、选文件/优先级、PeX、Tracker 列表、IP 过滤 | 🟡 v0.2 种子/磁力/选文件/DHT/PeX；优先级、Tracker 编辑、IP 过滤、做种待做 |
 | Google Drive / MEGA 文件和文件夹 | ⬜ |
 | YouTube | ✖ 不做 |
 
@@ -54,14 +54,14 @@
 | 手动添加链接、粘贴 | P1 | ✅ |
 | 从剪贴板导入多个链接 | P1 | ✅ |
 | 分享 / 「用云梭打开」接收链接 | P1 | ✅ 基础版 |
-| 接管其他浏览器下载 Intent（含 headers、cookies、url_list 等 extras） | P2 | 🟡 基础 VIEW/SEND 已做 |
-| 1dmdownload / idmdownload 式网页 intent 方案 | P2 | ⬜ |
-| 智能下载（监听剪贴板） | P2 | ⬜ |
-| 批量下载（* 通配，数字/字母，位数，BigNumber） | P2 | ⬜ |
-| 网站抓取器 Grabber（递归层级、正则、导出链接、线程数） | P2 | ⬜ |
-| 定时器 / 调度（开始停止时间、Wi-Fi only、单独重试、闹钟触发、限额） | P2 | ⬜ |
-| 快捷设置磁贴（Tiles） | P2 | ⬜ |
-| 外部开始/暂停全部（Tasker / am） | P2 | ⬜ |
+| 接管其他浏览器下载 Intent（含 headers、cookies、url_list 等 extras） | P2 | ✅ v0.2 |
+| 1dmdownload / idmdownload 式网页 intent 方案 | P2 | ✅ v0.2（yunsuo://download?url=…） |
+| 智能下载（监听剪贴板） | P2 | ✅ v0.2（打开 App 时检测；系统禁止后台读剪贴板） |
+| 批量下载（* 通配，数字/字母，位数，BigNumber） | P2 | ✅ v0.2（另有方括号、步长、列举） |
+| 网站抓取器 Grabber（递归层级、正则、导出链接、线程数） | P2 | ✅ v0.2 |
+| 定时器 / 调度（开始停止时间、Wi-Fi only、单独重试、闹钟触发、限额） | P2 | ✅ v0.2（另有仅充电、星期、加入计划） |
+| 快捷设置磁贴（Tiles） | P2 | ✅ v0.2 |
+| 外部开始/暂停全部（Tasker / am） | P2 | ✅ v0.2（另有 ADD） |
 | SDK 给第三方 App 调用 | P4 | ⬜ |
 
 ## 4. 内置浏览器（P3，Compose 壳 + 系统 WebView）
@@ -83,10 +83,10 @@
 | ★ Material You 动态取色 | P1 | ✅ |
 | ★ Android 16 实时进度通知（ProgressStyle） | P1 | 🟡 视编译 API 而定 |
 | ★ 速度曲线、每线程进度可视化 | P1 | ✅ |
-| 自定义主题市场、5 款图标 | P4 | ⬜ |
-| 设置搜索 | P2 | ⬜ |
+| 自定义主题市场、5 款图标 | P4 | ⬜（v0.2 换了新图标，含单色主题图标） |
+| 设置搜索 | P2 | ✅ v0.2 |
 | 多语言 | 贯穿 | 🟡 先简体中文 |
-| 备份与恢复（本地/云/定时/密码） | 贯穿 | ⬜ |
+| 备份与恢复（本地/云/定时/密码） | 贯穿 | 🟡 v0.2 本地 JSON 备份恢复 |
 
 ## 7. 云梭新增候选（★）
-动态取色 ✅ · 实时进度通知 🟡 · 速度曲线与每线程可视化 ✅ · 下完自动解压 ⬜ · 按规则分类重命名 ⬜ · 电脑浏览器推链接到手机 ⬜ · WebDAV/网盘作为目的地 ⬜ · 扫码下载 ⬜
+动态取色 ✅ · 实时进度通知 🟡 · 速度曲线与每线程可视化 ✅ · 下完自动解压 ✅ v0.2（zip/7z）· 按规则分类重命名 ✅ v0.2 · 电脑浏览器推链接到手机 ⬜ · WebDAV/网盘作为目的地 ⬜ · 扫码下载 ⬜

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 云梭 v0.2 图标：一枚斜飞的织布梭，拖着一根丝线；梭芯是青色的线轴 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M27,73 C36,70 39,64 43,62"
+        android:strokeColor="#BFFFFFFF" android:strokeWidth="2.4" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <group android:rotation="-38" android:pivotX="56" android:pivotY="52">
+        <path android:pathData="M32,52 C42,43 70,43 82,52 C70,61 42,61 32,52 Z" android:fillColor="#FFFFFFFF" />
+        <path android:pathData="M53,48.5 h8 a3.5,3.5 0 0 1 0,7 h-8 a3.5,3.5 0 0 1 0,-7 Z" android:fillColor="#FF4338CA" />
+        <path android:pathData="M55.5,50.6 h3 a1.4,1.4 0 0 1 0,2.8 h-3 a1.4,1.4 0 0 1 0,-2.8 Z" android:fillColor="#FF67E8F9" />
+    </group>
+</vector>

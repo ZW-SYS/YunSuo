@@ -4,7 +4,7 @@
 
 云梭是一个原生安卓多线程下载器，用 Kotlin + Jetpack Compose（Material 3 / Material You）写成。目标是做到 1DM 的速度和功能，再往前走一步：**免费 32 线程，没有广告，界面清爽**。
 
-> 初始版本 v0.1.0 实测速度已和 1DM 持平。APK 在 [Releases](https://github.com/ZW-SYS/YunSuo/releases) 下载。
+> v0.2.0 加入 m3u8 / DASH / BT、智能下载、批量与抓取、定时器。APK 在 [Releases](https://github.com/ZW-SYS/YunSuo/releases) 下载。
 
 ## 为什么快
 1. **高级下载法**：文件切成远多于线程数的小块排队，哪个线程跑完立刻领下一块，始终满速。
@@ -13,19 +13,28 @@
 4. **每线程独立 TCP**：默认强制 HTTP/1.1，避免 HTTP/2 把 32 个线程挤进一条连接。
 5. **预分配 + 大缓冲**：开始前一次性占好空间（posix_fallocate），512 KB 起的写缓冲。
 
-## 功能（v0.1.0）
-- 1–32 线程，可在下载中实时调整；同时下载任务数可调
+## 功能（v0.2.0）
+- 1–32 线程，可在下载中实时调整；按域名单独设线程数；同时下载任务数可调
 - 断点续传、无限重试、卡住自动重连、刷新过期链接继续下载
-- 全局 / 单任务限速，HTTP / SOCKS5 代理，自定义请求头和 User-Agent
+- **m3u8 / DASH**：选清晰度、AES-128 解密、音视频分离自动合并、无损转 MP4
+- **BT**：种子文件和磁力链接，下载前选文件
+- 全局 / 单任务限速、每日流量上限，HTTP / SOCKS5 代理，自定义请求头和 User-Agent
 - MD5 / SHA-1 / SHA-256 校验和，可从剪贴板直接比对
-- 速度曲线、分块地图、每线程速度可视化
+- 速度曲线、分块地图、每线程速度可视化、诊断日志
+- 获取链接：分享、打开链接、接管其他 App 的下载（兼容 1DM 的 extras）、剪贴板智能下载、快捷设置磁贴、批量通配、网站抓取器
+- 定时器（星期、仅充电、仅 Wi-Fi）、下完自动分类 / 重命名 / 解压 / 移动、全部完成后退出
+- 备份恢复、导出导入未完成任务、设置搜索、Tasker 广播
 - 前台服务通知，Android 16 实时进度通知
-- 接收分享链接、打开 http(s) 链接、从剪贴板批量导入
+
+### 让其他 App / 网页调用云梭
+- 网页：`yunsuo://download?url=<编码后的链接>`
+- Intent：action `com.cranecloud.yunsuo.DOWNLOAD`，data 为链接，可带 extras `headers`（Bundle）、`cookies`、`referer`、`useragent`、`filename`、`url_list`、`m3u8_key_base64`
+- 广播（Tasker / adb）：`com.cranecloud.yunsuo.action.START_ALL`、`PAUSE_ALL`、`ADD`（extra `url`、`filename`、`dir`）
 
 完整的 1DM 功能对照和路线图见 [docs/feature-inventory.md](docs/feature-inventory.md)，和 1DM 对比测速的方法见 [docs/speed-test.md](docs/speed-test.md)。
 
 ## 路线图
-- **P2**：m3u8 / DASH / AES 解密与音视频合并、BT、剪贴板智能下载、接管其他应用的下载、批量下载、网站抓取、定时下载
+- ~~P2~~：v0.2.0 已完成大部分（BT 优先级 / 做种、Google Drive / MEGA 待做）
 - **P3**：内置浏览器（系统 WebView）、视频嗅探、广告拦截
 - **P4**：悬浮播放器、用户脚本、翻译、密码管理、DoH
 
@@ -44,7 +53,7 @@ cd android
 
 ## 结构
 - `android/engine` 纯 Kotlin 下载引擎（OkHttp + 协程），可在 JVM 上单测
-- `android/app` Compose 界面、前台服务与通知
+- `android/app` Compose 界面、前台服务与通知、BT（libtorrent4j）、音视频封装（MediaMuxer）、定时器与自动处理
 
 ## 许可证
 GPL-3.0，详见 [LICENSE](LICENSE)。

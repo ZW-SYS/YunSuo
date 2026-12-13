@@ -25,6 +25,8 @@ val Cyan = Color(0xFF06B6D4)
 val Emerald = Color(0xFF10B981)
 val Amber = Color(0xFFF59E0B)
 val Rose = Color(0xFFEF4444)
+val Pink = Color(0xFFEC4899)
+val Violet = Color(0xFF8B5CF6)
 
 private val Light = lightColorScheme(
     primary = Indigo, onPrimary = Color.White,

@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <application
@@ -53,12 +55,59 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="yunsuo" />
             </intent-filter>
+            <!-- 磁力链接 -->
+            <intent-filter android:label="@string/share_label">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="magnet" />
+            </intent-filter>
+            <!-- 种子文件 / m3u8 清单 -->
+            <intent-filter android:label="@string/share_label">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/x-bittorrent" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="audio/mpegurl" />
+            </intent-filter>
+            <!-- 1DM / ADM 风格的下载接管：其他 App 用 action 直接发给云梭 -->
+            <intent-filter>
+                <action android:name="com.cranecloud.yunsuo.DOWNLOAD" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
         <service
             android:name=".service.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <receiver android:name=".service.ActionReceiver" android:exported="false" />
+        <receiver android:name=".auto.ScheduleReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".auto.ExternalReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.cranecloud.yunsuo.action.START_ALL" />
+                <action android:name="com.cranecloud.yunsuo.action.PAUSE_ALL" />
+                <action android:name="com.cranecloud.yunsuo.action.ADD" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".auto.QuickTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_shuttle"
+            android:label="云梭下载"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

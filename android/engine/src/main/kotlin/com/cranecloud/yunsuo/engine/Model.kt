@@ -12,6 +12,9 @@ enum class TaskStatus { QUEUED, CONNECTING, DOWNLOADING, VERIFYING, PAUSED, COMP
 data class SegmentState(val start: Long, val end: Long, val done: Long)
 
 @Serializable
+enum class TaskKind { HTTP, MEDIA, TORRENT }
+
+@Serializable
 enum class ProxyType { NONE, HTTP, SOCKS }
 
 @Serializable
@@ -46,7 +49,18 @@ data class EngineSettings(
     val userAgent: String = UA_MOBILE,
     val proxy: ProxyConfig = ProxyConfig(),
     val trustAllCerts: Boolean = false,
+    /** 每日流量上限（字节），0 = 不限。 */
+    val dailyLimitBytes: Long = 0,
+    /** 按域名设置线程数，例如 "pan.example.com" to 8。匹配域名本身及其子域名。 */
+    val domainThreads: Map<String, Int> = emptyMap(),
+    /** m3u8 下完把 TS 转成 MP4（需要平台提供 MediaMuxerHook）。 */
+    val mediaToMp4: Boolean = true,
 ) {
+    fun threadsFor(url: String): Int? {
+        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: return null
+        return domainThreads.entries.firstOrNull { (d, _) -> val k = d.trim().lowercase(); k.isNotEmpty() && (host == k || host.endsWith(".$k")) }?.value
+    }
+
     companion object {
         const val UA_MOBILE = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         const val UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -84,6 +98,17 @@ class DownloadTask(
     var probed: Boolean = false,
     /** 用户手动指定了文件名，探测时不覆盖 */
     var nameFixed: Boolean = false,
+    var kind: TaskKind = TaskKind.HTTP,
+    /** 流媒体：用户选的清晰度（构建计划用）与解析出的分片计划 */
+    var mediaChoice: MediaChoice? = null,
+    var media: MediaPlan? = null,
+    /** 每个分片是否完成，'1' / '0'，按全局分片序号 */
+    var mediaDone: String = "",
+    /** BT：磁力链接或 .torrent 文件路径；选中的文件序号（null = 全部） */
+    var torrentSource: String? = null,
+    var torrentFiles: List<TorrentFileInfo> = emptyList(),
+    var torrentSelected: List<Int>? = null,
+    var torrentInfoHash: String? = null,
 ) {
     val tempFileName get() = "$fileName.yunsuo"
 }
@@ -100,7 +125,16 @@ data class NewDownload(
     val checksumExpected: String? = null,
     val startNow: Boolean = true,
     val probe: ProbeResult? = null,
+    val kind: TaskKind = TaskKind.HTTP,
+    val mediaChoice: MediaChoice? = null,
+    val torrentSource: String? = null,
+    val torrentFiles: List<TorrentFileInfo> = emptyList(),
+    val torrentSelected: List<Int>? = null,
+    val totalSize: Long = -1,
 )
+
+@Serializable
+data class TorrentFileInfo(val path: String, val size: Long)
 
 data class ProbeResult(
     val finalUrl: String,
@@ -143,9 +177,19 @@ data class TaskView(
     val checksumAlgo: String?,
     val checksumExpected: String?,
     val checksumActual: String?,
+    val kind: TaskKind = TaskKind.HTTP,
+    /** 流媒体分片数 / BT 分块数，0 表示不适用 */
+    val partsTotal: Int = 0,
+    val partsDone: Int = 0,
+    /** 额外状态一行，例如「做种 3 · 用户 12」 */
+    val extra: String? = null,
 ) {
-    val progress: Float get() = if (total > 0) (downloaded.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
-    val etaSeconds: Long get() = if (speed > 0 && total > 0) (total - downloaded) / speed else -1
+    val progress: Float get() = if (partsTotal > 0 && total <= 0) (partsDone.toFloat() / partsTotal).coerceIn(0f, 1f) else if (total > 0) (downloaded.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
+    val etaSeconds: Long get() = when {
+        speed > 0 && total > 0 -> (total - downloaded) / speed
+        speed > 0 && partsTotal > 0 && partsDone > 0 -> (downloaded.toDouble() / partsDone * (partsTotal - partsDone) / speed).toLong()
+        else -> -1
+    }
     val checksumMatch: Boolean? get() =
         if (checksumExpected.isNullOrBlank() || checksumActual == null) null
         else checksumExpected.trim().equals(checksumActual, ignoreCase = true)
@@ -154,4 +198,6 @@ data class TaskView(
 sealed class EngineEvent {
     data class Completed(val id: String, val fileName: String, val path: String) : EngineEvent()
     data class Failed(val id: String, val fileName: String, val reason: String) : EngineEvent()
+    data object AllDone : EngineEvent()
+    data class TrafficLimit(val bytes: Long) : EngineEvent()
 }

@@ -18,9 +18,15 @@ class DownloadManager(
     val env: EngineEnv,
     /** 返回 false 时不启动新任务（例如开了「仅 Wi-Fi」而当前是流量）。 */
     private val networkAllowed: () -> Boolean = { true },
+    /** 平台扩展（BT 等）。 */
+    var runnerFactory: RunnerFactory? = null,
 ) {
     private val tasks = LinkedHashMap<String, DownloadTask>()
-    private val runners = HashMap<String, TaskRunner>()
+    private val runners = HashMap<String, Runner>()
+    private val lastBytes = HashMap<String, Long>()
+    @Volatile private var trafficDay = today()
+    @Volatile var trafficToday = 0L; private set
+    @Volatile var trafficBlocked = false; private set
     /** 正在停止中的任务又被要求继续：等它停稳后自动重新排队。 */
     private val pendingResume = HashSet<String>()
     private val exec = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "ys-manager").apply { isDaemon = true } }
@@ -42,6 +48,9 @@ class DownloadManager(
             if (t.status.isActive) t.status = TaskStatus.QUEUED
             tasks[t.id] = t
         }
+        store.loadMeta("traffic")?.split(',')?.let { a ->
+            if (a.size == 2 && a[0] == trafficDay) trafficToday = a[1].toLongOrNull() ?: 0
+        }
         exec.scheduleWithFixedDelay({ runCatching { tick() } }, 500, 500, TimeUnit.MILLISECONDS)
         exec.execute { schedule() }
     }
@@ -58,7 +67,12 @@ class DownloadManager(
             originalUrl = req.url.trim(),
             fileName = Http.sanitizeFileName(req.fileName?.takeIf { it.isNotBlank() } ?: p?.fileName ?: Http.nameFromUrl(req.url).ifBlank { "download" }),
             dir = req.dir,
-            threads = (req.threads ?: s.threads).coerceIn(1, 32),
+            threads = (req.threads ?: s.threadsFor(req.url) ?: s.threads).coerceIn(1, 32),
+            kind = req.kind,
+            mediaChoice = req.mediaChoice,
+            torrentSource = req.torrentSource,
+            torrentFiles = req.torrentFiles,
+            torrentSelected = req.torrentSelected,
             headers = req.headers,
             speedLimit = req.speedLimit,
             checksumAlgo = req.checksumAlgo ?: req.checksumExpected?.let { Checksum.guessAlgo(it) },
@@ -69,7 +83,8 @@ class DownloadManager(
             t.totalSize = p.size; t.resumable = p.resumable; t.mime = p.mime
             t.etag = p.etag; t.lastModified = p.lastModified; t.probed = true
         }
-        t.nameFixed = !req.fileName.isNullOrBlank() || p != null
+        if (req.totalSize > 0) t.totalSize = req.totalSize
+        t.nameFixed = !req.fileName.isNullOrBlank() || p != null || req.kind != TaskKind.HTTP
         synchronized(this) {
             if (t.nameFixed) t.fileName = uniqueName(t, t.fileName)
             tasks[id] = t
@@ -107,10 +122,16 @@ class DownloadManager(
             val t = tasks.remove(id) ?: return@forEach
             runners.remove(id)?.pause()
             store.delete(id)
+            env.logs.clear(id)
             val dir = File(t.dir)
+            val done = t.status == TaskStatus.COMPLETED
             // 临时文件始终删；完成的文件按用户选择
-            exec.schedule({ File(dir, t.tempFileName).delete() }, 1500, TimeUnit.MILLISECONDS)
-            if (deleteFiles && t.status == TaskStatus.COMPLETED) File(dir, t.fileName).delete()
+            exec.schedule({
+                File(dir, t.tempFileName).delete()
+                File(dir, ".${t.fileName}.yunsuo.d").deleteRecursively()
+                if (t.kind == TaskKind.TORRENT && (!done || deleteFiles)) deleteTorrentFiles(t)
+            }, 1500, TimeUnit.MILLISECONDS)
+            if (deleteFiles && done && t.kind != TaskKind.TORRENT) File(dir, t.fileName).delete()
         }
     }
 
@@ -166,6 +187,49 @@ class DownloadManager(
 
     fun task(id: String): DownloadTask? = synchronized(this) { tasks[id] }
 
+    fun logs(id: String): List<String> = env.logs.get(id)
+
+    /** 已完成的文件被移动 / 改名后更新记录。 */
+    fun relocate(id: String, dir: String, name: String) = mutate {
+        val t = tasks[id] ?: return@mutate
+        t.dir = dir; t.fileName = name
+        store.save(t)
+    }
+
+    /** 导出未完成的任务（JSON），可在另一台设备或重装后导入继续。 */
+    fun exportUnfinished(): String = synchronized(this) {
+        runners.values.forEach { it.snapshotSegments() }
+        TaskStore.json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DownloadTask.serializer()),
+            tasks.values.filter { it.status != TaskStatus.COMPLETED }.toList())
+    }
+
+    /** 导入任务，返回导入数量。已存在的同 id 任务跳过。 */
+    fun importTasks(text: String): Int {
+        val list = TaskStore.json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(DownloadTask.serializer()), text)
+        var n = 0
+        synchronized(this) {
+            list.forEach { t ->
+                if (t.id in tasks) return@forEach
+                if (t.status.isActive || t.status == TaskStatus.QUEUED) t.status = TaskStatus.PAUSED
+                tasks[t.id] = t; store.save(t); n++
+            }
+        }
+        exec.execute { schedule(); publish() }
+        return n
+    }
+
+    private fun deleteTorrentFiles(t: DownloadTask) {
+        val roots = HashSet<File>()
+        t.torrentFiles.forEach { f ->
+            val file = File(t.dir, f.path)
+            file.delete()
+            f.path.substringBefore('/', "").takeIf { it.isNotEmpty() && '/' in f.path }?.let { roots += File(t.dir, it) }
+        }
+        roots.forEach { r -> if (r.walkBottomUp().all { !it.isFile }) r.deleteRecursively() }
+    }
+
+    private fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
     fun filePath(id: String): File? = synchronized(this) { tasks[id]?.let { File(it.dir, it.fileName) } }
 
     fun shutdown() { pauseAll(); exec.shutdown() }
@@ -181,17 +245,27 @@ class DownloadManager(
     private fun schedule() {
         val max = env.settings.maxConcurrent.coerceIn(1, 30)
         if (!networkAllowed()) return
+        val d = today()
+        if (d != trafficDay) { trafficDay = d; trafficToday = 0; trafficBlocked = false }
+        val limit = env.settings.dailyLimitBytes
+        if (limit <= 0) trafficBlocked = false
+        if (trafficBlocked) { updateActive(); return }
         val queued = tasks.values.filter { it.status == TaskStatus.QUEUED && it.id !in runners }.sortedBy { it.createdAt }
         for (t in queued) {
             if (runners.size >= max) break
-            val r = TaskRunner(t, env, ::uniqueNameSync, store::save) { done -> exec.execute { onRunnerFinished(done) } }
+            val onDone: (Runner) -> Unit = { done -> exec.execute { onRunnerFinished(done) } }
+            val r = runnerFactory?.create(t, env, store::save, onDone) ?: when (t.kind) {
+                TaskKind.MEDIA -> MediaRunner(t, env, ::uniqueNameSync, store::save, onDone)
+                TaskKind.TORRENT -> { t.status = TaskStatus.FAILED; t.error = "此版本不支持 BT"; store.save(t); continue }
+                TaskKind.HTTP -> TaskRunner(t, env, ::uniqueNameSync, store::save, onDone)
+            }
             runners[t.id] = r
             r.start()
         }
         updateActive()
     }
 
-    private fun onRunnerFinished(r: TaskRunner) {
+    private fun onRunnerFinished(r: Runner) {
         val t = r.task
         synchronized(this) {
             if (runners[t.id] === r) runners.remove(t.id)
@@ -206,6 +280,8 @@ class DownloadManager(
         }
         schedule()
         publish()
+        val idle = synchronized(this) { runners.isEmpty() && tasks.values.none { it.status == TaskStatus.QUEUED } }
+        if (idle && t.status == TaskStatus.COMPLETED) _events.tryEmit(EngineEvent.AllDone)
     }
 
     private fun updateActive() {
@@ -220,6 +296,27 @@ class DownloadManager(
         tickCount++
         val rs = synchronized(this) { runners.values.toList() }
         rs.forEach { it.sample(dt) }
+        // 流量统计
+        var delta = 0L
+        rs.forEach { r ->
+            val d = r.task.downloaded
+            val prev = lastBytes[r.task.id]
+            if (prev != null && d > prev) delta += d - prev
+            lastBytes[r.task.id] = d
+        }
+        lastBytes.keys.retainAll(rs.map { it.task.id }.toSet())
+        if (delta > 0) {
+            val day = today()
+            if (day != trafficDay) { trafficDay = day; trafficToday = 0 }
+            trafficToday += delta
+            val limit = env.settings.dailyLimitBytes
+            if (limit > 0 && trafficToday >= limit && !trafficBlocked) {
+                trafficBlocked = true
+                pauseAll()
+                _events.tryEmit(EngineEvent.TrafficLimit(trafficToday))
+            }
+        }
+        if (tickCount % 10 == 0) store.saveMeta("traffic", "$trafficDay,$trafficToday")
         if (tickCount % 4 == 0) rs.forEach { it.snapshotSegments(); store.save(it.task) }
         if (rs.isNotEmpty() || tickCount % 4 == 0) publish()
     }
@@ -242,6 +339,14 @@ class DownloadManager(
         segments = t.segments.map { SegmentView(it.start, if (it.end == Long.MAX_VALUE) maxOf(it.done, 1) else it.end, it.done, false, 0) },
         speedHistory = emptyList(), speedLimit = t.speedLimit, mime = t.mime,
         checksumAlgo = t.checksumAlgo, checksumExpected = t.checksumExpected, checksumActual = t.checksumActual,
+        kind = t.kind,
+        partsTotal = if (t.kind == TaskKind.MEDIA) t.mediaDone.length else 0,
+        partsDone = if (t.kind == TaskKind.MEDIA) t.mediaDone.count { it == '1' } else 0,
+        extra = when (t.kind) {
+            TaskKind.MEDIA -> if (t.mediaDone.isNotEmpty()) "${t.media?.source?.uppercase()?.replace("HLS", "M3U8") ?: "流媒体"} · 分片 ${t.mediaDone.count { it == '1' }}/${t.mediaDone.length}" else null
+            TaskKind.TORRENT -> "BT · ${t.torrentFiles.size} 个文件"
+            else -> null
+        },
     )
 
     private fun uniqueNameSync(t: DownloadTask, name: String): String = synchronized(this) { uniqueName(t, name) }

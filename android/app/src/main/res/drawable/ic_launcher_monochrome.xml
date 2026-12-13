@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主题图标（Android 13+ 单色）：梭身挖空梭芯 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M27,73 C36,70 39,64 43,62"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4" android:strokeLineCap="round" android:fillColor="#00000000" />
+    <group android:rotation="-38" android:pivotX="56" android:pivotY="52">
+        <path android:fillType="evenOdd" android:fillColor="#FFFFFFFF"
+            android:pathData="M32,52 C42,43 70,43 82,52 C70,61 42,61 32,52 Z M53,48.5 h8 a3.5,3.5 0 0 1 0,7 h-8 a3.5,3.5 0 0 1 0,-7 Z" />
+    </group>
+</vector>

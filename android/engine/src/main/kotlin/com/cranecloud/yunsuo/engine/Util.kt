@@ -63,7 +63,10 @@ object Checksum {
 
 /** 任务持久化：每个任务一个 JSON 文件，原子写入。 */
 class TaskStore(private val dir: File) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    companion object { val json = Json { ignoreUnknownKeys = true; encodeDefaults = true } }
+
+    fun saveMeta(name: String, text: String) = runCatching { File(dir, "_$name.meta").writeText(text) }
+    fun loadMeta(name: String): String? = runCatching { File(dir, "_$name.meta").takeIf { it.exists() }?.readText() }.getOrNull()
 
     init { dir.mkdirs() }
 

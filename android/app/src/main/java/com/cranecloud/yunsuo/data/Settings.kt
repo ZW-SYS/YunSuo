@@ -23,12 +23,42 @@ data class AppSettings(
     val notifyOnComplete: Boolean = true,
     val clipboardPrompt: Boolean = true,
     val desktopUa: Boolean = false,
+    /** 按类型分到子文件夹（视频 / 音乐 / 图片 / 文档 / 压缩包 / 安装包 / 其他） */
+    val categorize: Boolean = false,
+    /** 每行「正则 => 替换」，新建任务时套用到文件名 */
+    val renameRules: String = "",
+    val autoExtract: Boolean = false,
+    val deleteArchiveAfterExtract: Boolean = false,
+    /** 下完移动到这个目录，空 = 不移动 */
+    val moveCompletedTo: String = "",
+    val exitWhenAllDone: Boolean = false,
+    /** 按域名线程数，每行「域名=线程数」 */
+    val domainThreadsText: String = "",
+    val schedule: Schedule = Schedule(),
 ) {
     companion object {
         fun defaultDir(): String =
             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "云梭").absolutePath
     }
 }
+
+/** 定时器：每天 start 开始全部任务，stop 暂停（空 = 不自动停）。days 位掩码，bit0 = 周一。 */
+data class Schedule(
+    val enabled: Boolean = false,
+    val start: String = "01:00",
+    val stop: String = "07:00",
+    val days: Int = 0b1111111,
+    val wifiOnly: Boolean = false,
+    val chargingOnly: Boolean = false,
+    /** true：只开始「加入计划」的任务；false：开始全部未完成任务 */
+    val onlyScheduled: Boolean = false,
+)
+
+fun parseDomainThreads(text: String): Map<String, Int> = text.lines().mapNotNull { l ->
+    val i = l.indexOf('=')
+    if (i <= 0) null else l.substring(0, i).trim().lowercase().removePrefix("http://").removePrefix("https://").trimEnd('/')
+        .takeIf { it.isNotEmpty() }?.let { d -> l.substring(i + 1).trim().toIntOrNull()?.coerceIn(1, 32)?.let { d to it } }
+}.toMap()
 
 class SettingsRepo(ctx: Context) {
     private val sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -42,10 +72,35 @@ class SettingsRepo(ctx: Context) {
         save(n)
     }
 
+    /** 备份：把所有设置导出为 JSON。 */
+    fun exportJson(): String {
+        val o = org.json.JSONObject()
+        sp.all.forEach { (k, v) -> o.put(k, org.json.JSONObject().put("t", v?.javaClass?.simpleName ?: "Null").put("v", v)) }
+        return o.toString(2)
+    }
+
+    fun importJson(text: String) {
+        val o = org.json.JSONObject(text)
+        val e = sp.edit()
+        o.keys().forEach { k ->
+            val it = o.getJSONObject(k)
+            when (it.getString("t")) {
+                "Boolean" -> e.putBoolean(k, it.getBoolean("v"))
+                "Integer" -> e.putInt(k, it.getInt("v"))
+                "Long" -> e.putLong(k, it.getLong("v"))
+                "Float" -> e.putFloat(k, it.getDouble("v").toFloat())
+                "String" -> e.putString(k, it.getString("v"))
+            }
+        }
+        e.commit()
+        _state.value = load()
+    }
+
     private fun load(): AppSettings {
         val d = AppSettings()
         val e = d.engine
         val desktop = sp.getBoolean("desktopUa", false)
+        val domainText = sp.getString("domainThreads", "")!!
         return AppSettings(
             engine = EngineSettings(
                 threads = sp.getInt("threads", e.threads),
@@ -71,6 +126,9 @@ class SettingsRepo(ctx: Context) {
                     user = sp.getString("proxyUser", "")!!, password = sp.getString("proxyPass", "")!!,
                 ),
                 trustAllCerts = sp.getBoolean("trustAllCerts", false),
+                dailyLimitBytes = sp.getLong("dailyLimitBytes", 0),
+                domainThreads = parseDomainThreads(domainText),
+                mediaToMp4 = sp.getBoolean("mediaToMp4", true),
             ),
             downloadDir = sp.getString("downloadDir", d.downloadDir)!!,
             theme = runCatching { ThemeMode.valueOf(sp.getString("theme", "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM),
@@ -82,6 +140,19 @@ class SettingsRepo(ctx: Context) {
             notifyOnComplete = sp.getBoolean("notifyOnComplete", true),
             clipboardPrompt = sp.getBoolean("clipboardPrompt", true),
             desktopUa = desktop,
+            categorize = sp.getBoolean("categorize", false),
+            renameRules = sp.getString("renameRules", "")!!,
+            autoExtract = sp.getBoolean("autoExtract", false),
+            deleteArchiveAfterExtract = sp.getBoolean("deleteArchive", false),
+            moveCompletedTo = sp.getString("moveCompletedTo", "")!!,
+            exitWhenAllDone = sp.getBoolean("exitWhenAllDone", false),
+            domainThreadsText = domainText,
+            schedule = Schedule(
+                enabled = sp.getBoolean("schedEnabled", false),
+                start = sp.getString("schedStart", "01:00")!!, stop = sp.getString("schedStop", "07:00")!!,
+                days = sp.getInt("schedDays", 0b1111111), wifiOnly = sp.getBoolean("schedWifi", false),
+                chargingOnly = sp.getBoolean("schedCharging", false), onlyScheduled = sp.getBoolean("schedOnly", false),
+            ),
         )
     }
 
@@ -105,6 +176,14 @@ class SettingsRepo(ctx: Context) {
             .putBoolean("wifiOnly", s.wifiOnly).putBoolean("wakeLock", s.wakeLock).putBoolean("wifiLock", s.wifiLock)
             .putBoolean("notifyOnComplete", s.notifyOnComplete).putBoolean("clipboardPrompt", s.clipboardPrompt)
             .putBoolean("desktopUa", s.desktopUa)
+            .putLong("dailyLimitBytes", e.dailyLimitBytes).putBoolean("mediaToMp4", e.mediaToMp4)
+            .putString("domainThreads", s.domainThreadsText)
+            .putBoolean("categorize", s.categorize).putString("renameRules", s.renameRules)
+            .putBoolean("autoExtract", s.autoExtract).putBoolean("deleteArchive", s.deleteArchiveAfterExtract)
+            .putString("moveCompletedTo", s.moveCompletedTo).putBoolean("exitWhenAllDone", s.exitWhenAllDone)
+            .putBoolean("schedEnabled", s.schedule.enabled).putString("schedStart", s.schedule.start).putString("schedStop", s.schedule.stop)
+            .putInt("schedDays", s.schedule.days).putBoolean("schedWifi", s.schedule.wifiOnly)
+            .putBoolean("schedCharging", s.schedule.chargingOnly).putBoolean("schedOnly", s.schedule.onlyScheduled)
             .apply()
     }
 }

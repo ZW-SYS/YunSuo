@@ -73,6 +73,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cranecloud.yunsuo.YunsuoApp.Companion.app
 import com.cranecloud.yunsuo.engine.Fmt
+import com.cranecloud.yunsuo.engine.TaskKind
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.DynamicFeed
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Upload
 import com.cranecloud.yunsuo.engine.TaskStatus
 import com.cranecloud.yunsuo.engine.TaskView
 import java.io.File
@@ -87,7 +96,7 @@ private fun TaskView.matches(f: Filter) = when (f) {
 }
 
 @Composable
-fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (List<String>) -> Unit) {
+fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (PendingAdd) -> Unit, onBatch: () -> Unit, onGrabber: () -> Unit) {
     val ctx = LocalContext.current
     val m = ctx.app.manager
     val views by m.views.collectAsState()
@@ -99,6 +108,27 @@ fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (List<St
     val selecting = selected.isNotEmpty()
     val shown = views.filter { it.matches(filter) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    // 打开种子文件
+    val pickTorrent = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        runCatching {
+            val f = File(ctx.cacheDir, "${System.currentTimeMillis()}.torrent")
+            ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+            onAdd(PendingAdd(torrentFile = f.absolutePath))
+        }.onFailure { Toast.makeText(ctx, "读取失败：${it.message}", Toast.LENGTH_SHORT).show() }
+    }
+    val exportTasks = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(m.exportUnfinished().toByteArray()) } }
+            .onSuccess { Toast.makeText(ctx, "已导出", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(ctx, "导出失败：${it.message}", Toast.LENGTH_SHORT).show() }
+    }
+    val importTasks = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        runCatching { m.importTasks(ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }) }
+            .onSuccess { Toast.makeText(ctx, "导入了 $it 个任务", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(ctx, "导入失败：${it.message}", Toast.LENGTH_SHORT).show() }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -126,8 +156,13 @@ fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (List<St
                                 m.remove(views.filter { it.status == TaskStatus.COMPLETED }.map { it.id }, false); menu = false
                             }, leadingIcon = { Icon(Icons.Rounded.CheckCircle, null) })
                             DropdownMenuItem({ Text("从剪贴板导入多个链接") }, {
-                                menu = false; onAdd(extractUrls(readClipboard(ctx)).ifEmpty { listOf("") })
+                                menu = false; onAdd(PendingAdd(urls = extractUrls(readClipboard(ctx)).ifEmpty { listOf("") }))
                             }, leadingIcon = { Icon(Icons.Rounded.Download, null) })
+                            DropdownMenuItem({ Text("批量下载（通配符）") }, { menu = false; onBatch() }, leadingIcon = { Icon(Icons.Rounded.DynamicFeed, null) })
+                            DropdownMenuItem({ Text("网站抓取器") }, { menu = false; onGrabber() }, leadingIcon = { Icon(Icons.Rounded.TravelExplore, null) })
+                            DropdownMenuItem({ Text("打开种子文件") }, { menu = false; pickTorrent.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")) }, leadingIcon = { Icon(Icons.Rounded.Hub, null) })
+                            DropdownMenuItem({ Text("导出未完成任务") }, { menu = false; exportTasks.launch("云梭任务.json") }, leadingIcon = { Icon(Icons.Rounded.Upload, null) })
+                            DropdownMenuItem({ Text("导入任务") }, { menu = false; importTasks.launch(arrayOf("application/json", "*/*")) }, leadingIcon = { Icon(Icons.Rounded.FileOpen, null) })
                         }
                         IconButton(onSettings) { Icon(Icons.Rounded.Settings, "设置") }
                     },
@@ -138,7 +173,10 @@ fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (List<St
         },
         floatingActionButton = {
             if (!selecting) ExtendedFloatingActionButton(
-                onClick = { onAdd(extractUrls(readClipboard(ctx)).take(1).ifEmpty { listOf("") }) },
+                onClick = {
+                    val c = readClipboard(ctx)?.trim()
+                    onAdd(PendingAdd(urls = listOf(if (c?.startsWith("magnet:", true) == true) c else extractUrls(c).firstOrNull() ?: "")))
+                },
                 icon = { Icon(Icons.Rounded.Add, null) },
                 text = { Text("新建下载") },
                 shape = RoundedCornerShape(20.dp),
@@ -280,13 +318,17 @@ fun TaskCard(v: TaskView, bits: Boolean, selected: Boolean, onClick: () -> Unit,
             }
             if (v.status != TaskStatus.COMPLETED) {
                 Spacer(Modifier.height(10.dp))
-                GradientProgress(v.progress, v.status, indeterminate = v.total <= 0 && v.status.isActive)
+                GradientProgress(v.progress, v.status, indeterminate = v.total <= 0 && v.partsTotal == 0 && v.status.isActive)
                 Spacer(Modifier.height(6.dp))
                 Row {
                     val left = when (v.status) {
-                        TaskStatus.DOWNLOADING -> "${Fmt.speed(v.speed, bits)} · ${v.connections} 线程"
+                        TaskStatus.DOWNLOADING -> "${Fmt.speed(v.speed, bits)} · " + when (v.kind) {
+                            TaskKind.MEDIA -> "分片 ${v.partsDone}/${v.partsTotal}"
+                            TaskKind.TORRENT -> "${v.connections} 个用户"
+                            else -> "${v.connections} 线程"
+                        }
                         TaskStatus.FAILED, TaskStatus.CONNECTING -> v.error ?: statusText(v.status)
-                        else -> v.error ?: if (v.total > 0) "${(v.progress * 100).toInt()}%" else ""
+                        else -> v.error ?: if (v.total > 0 || v.partsTotal > 0) "${(v.progress * 100).toInt()}%" + (v.extra?.let { " · $it" } ?: "") else v.extra ?: ""
                     }
                     Text(left, fontSize = 12.sp, color = if (v.status == TaskStatus.FAILED) Rose else scheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -301,6 +343,7 @@ fun TaskCard(v: TaskView, bits: Boolean, selected: Boolean, onClick: () -> Unit,
 private fun sizeLine(v: TaskView) = when {
     v.status == TaskStatus.COMPLETED -> Fmt.size(v.total) + (if (v.avgSpeed > 0) " · 平均 ${Fmt.size(v.avgSpeed)}/s" else "")
     v.total > 0 -> "${Fmt.size(v.downloaded)} / ${Fmt.size(v.total)}"
+    v.kind == TaskKind.MEDIA && v.downloaded > 0 -> "${Fmt.size(v.downloaded)} · ${v.partsDone}/${v.partsTotal} 片"
     v.downloaded > 0 -> Fmt.size(v.downloaded)
     else -> fileKind(v.fileName).label
 }

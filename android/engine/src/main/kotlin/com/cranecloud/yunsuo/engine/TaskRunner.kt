@@ -16,7 +16,10 @@ class EngineEnv(
 ) {
     val clients = HttpClients()
     val globalLimiter = RateLimiter(settings.globalSpeedLimit)
+    val logs = TaskLogs()
+    @Volatile var muxer: MediaMuxerHook? = null
     fun client() = clients.get(settings)
+    fun log(id: String, msg: String) = logs.log(id, msg)
 }
 
 /**
@@ -30,12 +33,12 @@ class EngineEnv(
  * 劈块只会从 pos 之后劈，所以永远不会和正在写的数据重叠。
  */
 class TaskRunner(
-    val task: DownloadTask,
+    override val task: DownloadTask,
     private val env: EngineEnv,
     private val nameResolver: (DownloadTask, String) -> String,
     private val persist: (DownloadTask) -> Unit,
-    private val onFinished: (TaskRunner) -> Unit,
-) {
+    private val onFinished: (Runner) -> Unit,
+) : Runner {
     private class Seg(val start: Long, var end: Long, var pos: Long, var done: Long) {
         var owner = false
         var removed = false
@@ -71,21 +74,21 @@ class TaskRunner(
     val settings get() = env.settings
     val isRunning get() = !finished.get()
 
-    fun start() {
+    override fun start() {
         stopped = false
         task.status = TaskStatus.CONNECTING
         task.error = null
         Thread({ mainLoop() }, "ys-${task.id.take(6)}-main").start()
     }
 
-    fun pause() {
+    override fun pause() {
         stopped = true
         cancelCalls()
     }
 
-    fun setSpeedLimit(bps: Long) { task.speedLimit = bps; limiter.bytesPerSec = bps }
+    override fun setSpeedLimit(bps: Long) { task.speedLimit = bps; limiter.bytesPerSec = bps }
 
-    fun setThreads(n: Int) {
+    override fun setThreads(n: Int) {
         synchronized(lock) {
             task.threads = n.coerceIn(1, 32)
             if (task.resumable) allowed = task.threads
@@ -111,6 +114,7 @@ class TaskRunner(
                     failReason = msg
                     break
                 }
+                env.log(task.id, "准备失败：$msg（第 $attempt 次）")
                 task.error = "$msg，${retryDelay(attempt) / 1000} 秒后重试…"
                 sleepQuietly(retryDelay(attempt))
             }
@@ -135,6 +139,7 @@ class TaskRunner(
             task.lastModified = p.lastModified
             if (!task.nameFixed) task.fileName = nameResolver(task, p.fileName)
             task.probed = true
+            env.log(task.id, "探测：${p.httpVersion} 大小 ${Fmt.size(p.size)} 可续传=${p.resumable} 类型=${p.mime} → ${p.finalUrl}")
             task.segments = emptyList()
             task.downloaded = 0
             persist(task)
@@ -154,6 +159,7 @@ class TaskRunner(
                 task.downloaded = segs.sumOf { it.done - it.start }
             }
         }
+        env.log(task.id, if (fresh) "新开始：切成 ${segs.size} 块，线程 ${task.threads}" else "续传：剩余 ${segs.count { it.done < it.end }} 块，已下 ${Fmt.size(task.downloaded)}")
         if (fresh && temp.exists()) temp.delete()
         val r = RandomAccessFile(temp, "rw")
         raf = r
@@ -218,6 +224,7 @@ class TaskRunner(
         mid = (mid + 4095) / 4096 * 4096 // 对齐 4K，写盘更友好
         if (mid <= victim.pos || mid >= victim.end) return null
         val ns = Seg(mid, victim.end, mid, mid).apply { owner = true }
+        env.log(task.id, "劈块：${victim.start} 的剩余 ${Fmt.size(remaining)} 对半分给空闲线程")
         victim.end = mid
         segs += ns
         segs.sortBy { it.start }
@@ -241,13 +248,15 @@ class TaskRunner(
                 } catch (e: Exception) {
                     release(seg)
                     if (stopped) break
-                    if (e is RangeIgnoredException) { convertToSingle(); continue }
+                    env.log(task.id, "分块 ${seg.start}-${seg.end} 出错：${describe(e)}")
+                    if (e is RangeIgnoredException) { env.log(task.id, "服务器忽略 Range，改为单线程"); convertToSingle(); continue }
                     if (e is SecurityException) { fail(e.message ?: "写入失败"); break }
                     if (e is ThrottledException && settings.adaptiveThreads) {
                         val exit = synchronized(lock) {
                             lastThrottleAt = System.currentTimeMillis()
                             if (activeWorkers > 1) { allowed = maxOf(1, minOf(allowed, activeWorkers) - 1); true } else false
                         }
+                        env.log(task.id, "服务器限流 (${e.code})，线程降到 $allowed")
                         if (exit) break
                     }
                     myFailures++
@@ -392,6 +401,7 @@ class TaskRunner(
         if (!finished.compareAndSet(false, true)) return
         snapshotSegments()
         closeFile()
+        env.log(task.id, "结束：" + (failReason ?: if (allDone) "下载完成" else "已暂停"))
         when {
             failReason != null -> { task.status = TaskStatus.FAILED; task.error = failReason }
             allDone -> complete()
@@ -436,7 +446,7 @@ class TaskRunner(
         channel = null; raf = null
     }
 
-    fun snapshotSegments() = synchronized(lock) {
+    override fun snapshotSegments() = synchronized(lock) {
         if (segs.isNotEmpty()) {
             task.segments = segs.filter { !it.removed }.map { SegmentState(it.start, it.end, it.done) }
             task.downloaded = segs.filter { !it.removed }.sumOf { it.done - it.start }
@@ -446,7 +456,7 @@ class TaskRunner(
     // ───────────────────────── 测速 / 快照 ─────────────────────────
 
     /** 由管理器每 500ms 调一次。 */
-    fun sample(dtMs: Long) {
+    override fun sample(dtMs: Long) {
         if (dtMs <= 0) return
         val now = System.currentTimeMillis()
         var ramp = false
@@ -473,7 +483,7 @@ class TaskRunner(
         if (ramp) spawnWorkers()
     }
 
-    fun view(): TaskView = synchronized(lock) {
+    override fun view(): TaskView = synchronized(lock) {
         val live = segs.filter { !it.removed }
         TaskView(
             id = task.id, fileName = task.fileName, url = task.url, dir = task.dir, status = task.status,

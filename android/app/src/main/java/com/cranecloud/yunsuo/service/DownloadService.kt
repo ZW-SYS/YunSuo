@@ -57,7 +57,17 @@ class DownloadService : Service() {
             }
         }
         scope.launch {
-            app.manager.events.collect { e -> if (app.settings.value.notifyOnComplete) notifyEvent(e) }
+            app.manager.events.collect { e ->
+                when (e) {
+                    is EngineEvent.AllDone -> if (app.settings.value.exitWhenAllDone) {
+                        app.manager.env.log("app", "全部完成，按设置退出")
+                        stopSelfClean()
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }
+                    is EngineEvent.TrafficLimit -> notifyText("traffic", "已达今日流量上限", "今天已下载 ${Fmt.size(e.bytes)}，明天自动恢复")
+                    else -> if (app.settings.value.notifyOnComplete) notifyEvent(e)
+                }
+            }
         }
     }
 
@@ -123,10 +133,10 @@ class DownloadService : Service() {
         val queued = views.count { it.status == TaskStatus.QUEUED }
         val speed = running.sumOf { it.speed }
         val total = running.sumOf { maxOf(it.total, 0) }
-        val done = running.sumOf { it.downloaded }
+        val done = running.sumOf { if (it.total > 0) it.downloaded else 0 }
         val pct = if (total > 0) (done * 100 / total).toInt() else 0
         val b = Notification.Builder(this, YunsuoApp.CH_PROGRESS)
-            .setSmallIcon(R.drawable.ic_stat_download)
+            .setSmallIcon(R.drawable.ic_stat_shuttle)
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setColor(Color.parseColor("#4F46E5"))
             .setCategory(Notification.CATEGORY_PROGRESS)
@@ -169,13 +179,19 @@ class DownloadService : Service() {
         return Notification.BigTextStyle()
     }
 
+    private fun notifyText(key: String, title: String, text: String) {
+        nm.notify(key.hashCode(), Notification.Builder(this, YunsuoApp.CH_DONE).setSmallIcon(R.drawable.ic_stat_shuttle)
+            .setContentTitle(title).setContentText(text).setAutoCancel(true).setContentIntent(contentIntent()).build())
+    }
+
     private fun notifyEvent(e: EngineEvent) {
         val (id, title, text) = when (e) {
             is EngineEvent.Completed -> Triple(e.id, "下载完成", e.fileName)
             is EngineEvent.Failed -> Triple(e.id, "下载失败", "${e.fileName}：${e.reason}")
+            else -> return
         }
         val n = Notification.Builder(this, YunsuoApp.CH_DONE)
-            .setSmallIcon(R.drawable.ic_stat_download)
+            .setSmallIcon(R.drawable.ic_stat_shuttle)
             .setContentTitle(title).setContentText(text)
             .setColor(Color.parseColor(if (e is EngineEvent.Completed) "#10B981" else "#EF4444"))
             .setAutoCancel(true)

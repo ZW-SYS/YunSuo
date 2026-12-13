@@ -11,7 +11,21 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.system.Os
 import androidx.core.content.ContextCompat
+import com.cranecloud.yunsuo.auto.PostProcess
+import com.cranecloud.yunsuo.auto.Scheduler
+import com.cranecloud.yunsuo.auto.prepareNew
+import com.cranecloud.yunsuo.bt.TorrentEngine
+import com.cranecloud.yunsuo.bt.TorrentRunner
 import com.cranecloud.yunsuo.data.SettingsRepo
+import com.cranecloud.yunsuo.engine.EngineEvent
+import com.cranecloud.yunsuo.engine.NewDownload
+import com.cranecloud.yunsuo.engine.RunnerFactory
+import com.cranecloud.yunsuo.engine.TaskKind
+import com.cranecloud.yunsuo.media.AndroidMuxer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import com.cranecloud.yunsuo.engine.DownloadManager
 import com.cranecloud.yunsuo.engine.EngineEnv
 import com.cranecloud.yunsuo.engine.FileAllocator
@@ -36,7 +50,22 @@ class YunsuoApp : Application() {
             }
         }
         val env = EngineEnv(settings.value.engine, allocator)
+        env.muxer = AndroidMuxer()
+        TorrentEngine.init(this)
         manager = DownloadManager(TaskStore(File(filesDir, "tasks")), env, ::networkAllowed)
+        manager.runnerFactory = RunnerFactory { t, e, persist, done -> if (t.kind == TaskKind.TORRENT) TorrentRunner(t, e, persist, done) else null }
+        scope.launch {
+            manager.events.collect { ev ->
+                when (ev) {
+                    is EngineEvent.Completed -> launch(Dispatchers.IO) {
+                        PostProcess.onCompleted(this@YunsuoApp, ev.id)
+                        unmarkScheduled(ev.id)
+                    }
+                    else -> {}
+                }
+            }
+        }
+        Scheduler.apply(this)
         manager.onActiveChanged = { active -> if (active) startService() }
         if (manager.hasActive) startService()
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -46,9 +75,28 @@ class YunsuoApp : Application() {
         })
     }
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val prefs by lazy { getSharedPreferences("state", MODE_PRIVATE) }
+
     fun applySettings() {
         manager.updateSettings(settings.value.engine)
+        Scheduler.apply(this)
     }
+
+    /** 统一新建入口：套用分类文件夹 / 重命名规则。 */
+    fun addDownload(req: NewDownload, scheduled: Boolean = false): String {
+        val id = manager.add(prepareNew(req, settings.value))
+        if (scheduled) prefs.edit().putStringSet("scheduled", scheduledIds() + id).apply()
+        return id
+    }
+
+    fun scheduledIds(): Set<String> = prefs.getStringSet("scheduled", emptySet())!!.toSet()
+    private fun unmarkScheduled(id: String) { if (id in scheduledIds()) prefs.edit().putStringSet("scheduled", scheduledIds() - id).apply() }
+
+    /** 剪贴板里上次提示过的链接，避免重复弹 */
+    var lastClipPrompt: String?
+        get() = prefs.getString("lastClip", null)
+        set(v) { prefs.edit().putString("lastClip", v).apply() }
 
     private fun networkAllowed(): Boolean {
         if (!settings.value.wifiOnly) return true

@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import com.cranecloud.yunsuo.YunsuoApp.Companion.app
 import com.cranecloud.yunsuo.engine.Checksum
 import com.cranecloud.yunsuo.engine.Fmt
+import com.cranecloud.yunsuo.engine.TaskKind
+import androidx.compose.material.icons.rounded.BugReport
 import com.cranecloud.yunsuo.engine.TaskStatus
 import com.cranecloud.yunsuo.engine.TaskView
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +77,7 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DetailScreen(id: String, onBack: () -> Unit) {
+fun DetailScreen(id: String, onBack: () -> Unit, onLogs: () -> Unit) {
     val ctx = LocalContext.current
     val m = ctx.app.manager
     val views by m.views.collectAsState()
@@ -98,7 +100,8 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                     IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "更多") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("复制链接") }, { copyText(ctx, v.url); menu = false }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
-                        DropdownMenuItem({ Text("刷新链接") }, { refresh = true; menu = false }, leadingIcon = { Icon(Icons.Rounded.Link, null) })
+                        if (v.kind != TaskKind.TORRENT) DropdownMenuItem({ Text("刷新链接") }, { refresh = true; menu = false }, leadingIcon = { Icon(Icons.Rounded.Link, null) })
+                        DropdownMenuItem({ Text("诊断日志") }, { menu = false; onLogs() }, leadingIcon = { Icon(Icons.Rounded.BugReport, null) })
                         if (v.status == TaskStatus.COMPLETED) DropdownMenuItem({ Text("分享文件") }, { shareFile(ctx, file); menu = false }, leadingIcon = { Icon(Icons.Rounded.Share, null) })
                         DropdownMenuItem({ Text("复制保存路径") }, { copyText(ctx, file.absolutePath); menu = false }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) })
                     }
@@ -114,7 +117,13 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxSize(),
         ) {
             item { Header(v, bits) }
-            if (v.status != TaskStatus.COMPLETED) item { ThreadsCard(v) }
+            if (v.status != TaskStatus.COMPLETED) item {
+                when (v.kind) {
+                    TaskKind.HTTP -> ThreadsCard(v)
+                    TaskKind.MEDIA -> MediaThreadsCard(v)
+                    TaskKind.TORRENT -> Card("BT") { Text(v.extra ?: "BT 任务", fontSize = 13.sp) }
+                }
+            }
             if (v.speedHistory.size > 1) item {
                 Card("速度曲线（近 2 分钟）") { SpeedChart(v.speedHistory, Modifier.fillMaxWidth().height(140.dp)) }
             }
@@ -143,7 +152,7 @@ private fun Header(v: TaskView, bits: Boolean) {
         }
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(if (v.total > 0) "${(v.progress * 100).toInt()}%" else Fmt.size(v.downloaded), style = NumberStyle, color = scheme.primary)
+            Text(if (v.total > 0 || v.partsTotal > 0) "${(v.progress * 100).toInt()}%" else Fmt.size(v.downloaded), style = NumberStyle, color = scheme.primary)
             Spacer(Modifier.weight(1f))
             if (v.status == TaskStatus.DOWNLOADING) Column(horizontalAlignment = Alignment.End) {
                 Text(Fmt.speed(v.speed, bits), fontWeight = FontWeight.Bold, fontSize = 20.sp)
@@ -151,9 +160,9 @@ private fun Header(v: TaskView, bits: Boolean) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        GradientProgress(v.progress, v.status, height = 10.dp, indeterminate = v.total <= 0 && v.status.isActive)
+        GradientProgress(v.progress, v.status, height = 10.dp, indeterminate = v.total <= 0 && v.partsTotal == 0 && v.status.isActive)
         Spacer(Modifier.height(6.dp))
-        Text("${Fmt.size(v.downloaded)} / ${Fmt.size(v.total)}", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+        Text(if (v.total > 0) "${Fmt.size(v.downloaded)} / ${Fmt.size(v.total)}" else Fmt.size(v.downloaded) + (v.extra?.let { " · $it" } ?: ""), fontSize = 12.sp, color = scheme.onSurfaceVariant)
         v.error?.let { Spacer(Modifier.height(8.dp)); Text(it, color = if (v.status == TaskStatus.FAILED) Rose else Amber, fontSize = 13.sp) }
     }
 }
@@ -204,6 +213,24 @@ private fun ThreadsCard(v: TaskView) {
 }
 
 @Composable
+private fun MediaThreadsCard(v: TaskView) {
+    val ctx = LocalContext.current
+    var threads by remember(v.id) { mutableFloatStateOf(v.threads.toFloat()) }
+    val scheme = MaterialTheme.colorScheme
+    Card("分片") {
+        Text(v.extra ?: "流媒体", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+        Text("${v.connections} 个分片正在下载", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("同时下载分片数", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text("${threads.toInt()}", fontWeight = FontWeight.Black, fontSize = 20.sp, color = scheme.primary)
+        }
+        Slider(threads, { threads = it }, valueRange = 1f..32f, steps = 30,
+            onValueChangeFinished = { ctx.app.manager.setThreads(v.id, threads.toInt()) })
+    }
+}
+
+@Composable
 private fun InfoCard(v: TaskView, bits: Boolean) {
     val ctx = LocalContext.current
     val df = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA) }
@@ -214,7 +241,7 @@ private fun InfoCard(v: TaskView, bits: Boolean) {
         InfoRow("下载用时", Fmt.duration(v.activeMillis / 1000))
         InfoRow("可续传", if (v.resumable) "是" else "否")
         InfoRow("重试次数", "${v.retries}")
-        InfoRow("类型", v.mime ?: fileKind(v.fileName).label)
+        InfoRow("类型", when (v.kind) { TaskKind.MEDIA -> "流媒体（${v.extra?.substringBefore(" ·") ?: "M3U8"}）"; TaskKind.TORRENT -> "BT"; else -> v.mime ?: fileKind(v.fileName).label })
         InfoRow("创建", df.format(Date(v.createdAt)))
         if (v.finishedAt > 0) InfoRow("完成", df.format(Date(v.finishedAt)))
         InfoRow("位置", v.dir)
