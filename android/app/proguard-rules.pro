@@ -1,0 +1,5 @@
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keepattributes *Annotation*, InnerClasses
+-keep,includedescriptorclasses class com.cranecloud.yunsuo.engine.**$$serializer { *; }
+-keepclassmembers class com.cranecloud.yunsuo.engine.** { *** Companion; kotlinx.serialization.KSerializer serializer(...); }

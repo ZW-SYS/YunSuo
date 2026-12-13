@@ -1,0 +1,17 @@
+# 签名密钥绝不入库
+*.jks
+*.keystore
+keystore.properties
+secrets/
+local.properties
+# 构建产物
+build/
+.gradle/
+.kotlin/
+*.apk
+# 工作区
+work/
+deliverables/
+.hark/
+.idea/
+*.iml
