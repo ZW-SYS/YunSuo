@@ -56,6 +56,15 @@ import com.cranecloud.yunsuo.ui.LogScreen
 import com.cranecloud.yunsuo.ui.PendingAdd
 import com.cranecloud.yunsuo.ui.SettingsScreen
 import com.cranecloud.yunsuo.ui.YunsuoTheme
+import com.cranecloud.yunsuo.ui.BrowserScreen
+import com.cranecloud.yunsuo.ui.Category
+import com.cranecloud.yunsuo.ui.FilesScreen
+import com.cranecloud.yunsuo.browser.BrowserCallbacks
+import com.cranecloud.yunsuo.browser.BrowserController
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
 import com.cranecloud.yunsuo.ui.extractUrls
 import com.cranecloud.yunsuo.ui.readClipboard
 import kotlinx.coroutines.delay
@@ -68,6 +77,8 @@ sealed class Screen {
     data object Batch : Screen()
     data object Grabber : Screen()
     data class Logs(val id: String) : Screen()
+    data object Browser : Screen()
+    data class Files(val category: Category) : Screen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -77,6 +88,43 @@ class MainActivity : ComponentActivity() {
     /** 智能下载：剪贴板里发现的新链接 */
     private var clipOffer by mutableStateOf<String?>(null)
     private var wantClipboard = false
+    /** 浏览器第一次打开时才创建（WebView 比较重） */
+    private var browser: BrowserController? = null
+    /** 浏览器下载时正好在刷新某个任务的链接：问一下要不要换上新地址 */
+    private var refreshOffer by mutableStateOf<Pair<String, PendingAdd>?>(null)
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val fileLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        fileCallback = null
+    }
+
+    fun browser(): BrowserController = browser ?: BrowserController(this, app.browserStore, object : BrowserCallbacks {
+        override fun onDownload(url: String, headers: Map<String, String>, fileName: String?) {
+            val p = PendingAdd(urls = listOf(url), headers = headers, fileName = fileName)
+            val rid = browser?.refreshTaskId
+            if (rid != null && !url.startsWith("magnet:")) refreshOffer = rid to p else pending = p
+        }
+        override fun chooseFile(cb: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+            fileCallback?.onReceiveValue(null)
+            fileCallback = cb
+            return runCatching { fileLauncher.launch(params.createIntent()); true }.getOrElse { fileCallback = null; false }
+        }
+    }).also { browser = it }
+
+    /** 详情页「在浏览器里刷新链接」 */
+    fun openBrowserForRefresh(taskId: String) {
+        val t = app.manager.task(taskId) ?: return
+        val b = browser()
+        b.refreshTaskId = taskId
+        val page = t.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: t.url
+        b.newTab(page)
+        screen = Screen.Browser
+    }
+
+    override fun onDestroy() {
+        browser?.destroy(); browser = null
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -185,7 +233,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Root() {
-        BackHandler(enabled = screen != Screen.Home) {
+        BackHandler(enabled = screen != Screen.Home && screen != Screen.Browser) {
             screen = (screen as? Screen.Logs)?.let { Screen.Detail(it.id) } ?: Screen.Home
         }
         Box(Modifier.fillMaxSize()) {
@@ -204,8 +252,13 @@ class MainActivity : ComponentActivity() {
                         onAdd = { p -> pending = p },
                         onBatch = { screen = Screen.Batch },
                         onGrabber = { screen = Screen.Grabber },
+                        onFiles = { screen = Screen.Files(it) },
+                        onBrowser = { browser(); screen = Screen.Browser },
                     )
-                    is Screen.Detail -> DetailScreen(sc.id, onBack = { screen = Screen.Home }, onLogs = { screen = Screen.Logs(sc.id) })
+                    Screen.Browser -> BrowserScreen(browser(), onExit = { screen = Screen.Home }, onDownload = { p -> pending = p })
+                    is Screen.Files -> FilesScreen(sc.category, onBack = { screen = Screen.Home }, onDetail = { screen = Screen.Detail(it) })
+                    is Screen.Detail -> DetailScreen(sc.id, onBack = { screen = Screen.Home }, onLogs = { screen = Screen.Logs(sc.id) },
+                        onRefreshInBrowser = { openBrowserForRefresh(sc.id) })
                     is Screen.Logs -> LogScreen(sc.id, onBack = { screen = Screen.Detail(sc.id) })
                     Screen.Settings -> SettingsScreen(onBack = { screen = Screen.Home })
                     Screen.Batch -> BatchScreen(onBack = { screen = Screen.Home })
@@ -220,6 +273,23 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(clipOffer) { if (clipOffer != null) { delay(9000); clipOffer = null } }
         pending?.let { p -> AddDownloadSheet(p, onDismiss = { pending = null }) }
+        refreshOffer?.let { (id, p) ->
+            val name = app.manager.task(id)?.fileName ?: ""
+            AlertDialog(
+                onDismissRequest = { refreshOffer = null },
+                title = { Text("换上新链接？") },
+                text = { Text("用刚点的下载地址继续「$name」，从断点接着下（必须是同一个文件）。") },
+                confirmButton = {
+                    TextButton({
+                        app.manager.refreshUrl(id, p.urls.first(), p.headers.ifEmpty { null })
+                        app.manager.resume(listOf(id))
+                        browser?.refreshTaskId = null; refreshOffer = null
+                        screen = Screen.Detail(id)
+                    }) { Text("续传") }
+                },
+                dismissButton = { TextButton({ pending = p; refreshOffer = null }) { Text("当新任务下载") } },
+            )
+        }
     }
 
     @Composable

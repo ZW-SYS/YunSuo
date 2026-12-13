@@ -36,6 +36,7 @@ import java.io.File
 class YunsuoApp : Application() {
     lateinit var settings: SettingsRepo; private set
     lateinit var manager: DownloadManager; private set
+    val browserStore by lazy { com.cranecloud.yunsuo.browser.BrowserStore(this) }
 
     override fun onCreate() {
         super.onCreate()

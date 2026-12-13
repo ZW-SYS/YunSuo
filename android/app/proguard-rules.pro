@@ -13,3 +13,7 @@
 -dontwarn org.objectweb.asm.**
 -dontwarn org.tukaani.xz.**
 -keep class org.tukaani.xz.** { *; }
+
+# 浏览器 JS 桥
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+-keepattributes JavascriptInterface

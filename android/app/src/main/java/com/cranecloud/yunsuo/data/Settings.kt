@@ -35,8 +35,16 @@ data class AppSettings(
     /** 按域名线程数，每行「域名=线程数」 */
     val domainThreadsText: String = "",
     val schedule: Schedule = Schedule(),
+    /** 浏览器 */
+    val searchEngine: String = "bing",
+    val adBlock: Boolean = true,
+    /** 广告规则订阅，每行一个地址（hosts 或 ||域名^ 格式） */
+    val adSubs: String = DEFAULT_AD_SUBS,
+    val blockPopups: Boolean = true,
+    val sniffMedia: Boolean = true,
 ) {
     companion object {
+        const val DEFAULT_AD_SUBS = "https://anti-ad.net/easylist.txt"
         fun defaultDir(): String =
             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "云梭").absolutePath
     }
@@ -147,6 +155,11 @@ class SettingsRepo(ctx: Context) {
             moveCompletedTo = sp.getString("moveCompletedTo", "")!!,
             exitWhenAllDone = sp.getBoolean("exitWhenAllDone", false),
             domainThreadsText = domainText,
+            searchEngine = sp.getString("searchEngine", "bing")!!,
+            adBlock = sp.getBoolean("adBlock", true),
+            adSubs = sp.getString("adSubs", AppSettings.DEFAULT_AD_SUBS)!!,
+            blockPopups = sp.getBoolean("blockPopups", true),
+            sniffMedia = sp.getBoolean("sniffMedia", true),
             schedule = Schedule(
                 enabled = sp.getBoolean("schedEnabled", false),
                 start = sp.getString("schedStart", "01:00")!!, stop = sp.getString("schedStop", "07:00")!!,
@@ -181,6 +194,8 @@ class SettingsRepo(ctx: Context) {
             .putBoolean("categorize", s.categorize).putString("renameRules", s.renameRules)
             .putBoolean("autoExtract", s.autoExtract).putBoolean("deleteArchive", s.deleteArchiveAfterExtract)
             .putString("moveCompletedTo", s.moveCompletedTo).putBoolean("exitWhenAllDone", s.exitWhenAllDone)
+            .putString("searchEngine", s.searchEngine).putBoolean("adBlock", s.adBlock).putString("adSubs", s.adSubs)
+            .putBoolean("blockPopups", s.blockPopups).putBoolean("sniffMedia", s.sniffMedia)
             .putBoolean("schedEnabled", s.schedule.enabled).putString("schedStart", s.schedule.start).putString("schedStop", s.schedule.stop)
             .putInt("schedDays", s.schedule.days).putBoolean("schedWifi", s.schedule.wifiOnly)
             .putBoolean("schedCharging", s.schedule.chargingOnly).putBoolean("schedOnly", s.schedule.onlyScheduled)

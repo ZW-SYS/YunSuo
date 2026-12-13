@@ -217,6 +217,25 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
             item {
+                Section("浏览器", "浏览器 搜索引擎 广告拦截 规则订阅 弹窗 嗅探 视频 书签 历史 白名单") {
+                    ChipRow("搜索引擎", listOf("必应" to "bing", "百度" to "baidu", "谷歌" to "google", "搜狗" to "sogou"), s.searchEngine) { v -> set { it.copy(searchEngine = v) } }
+                    SwitchRow("广告拦截", "按域名拦掉广告和跟踪请求，规则每周自动更新", s.adBlock) { v -> set { it.copy(adBlock = v) } }
+                    SettingRow("广告规则订阅", "${s.adSubs.lines().count { it.trim().startsWith("http") }} 个订阅 · 当前 ${com.cranecloud.yunsuo.browser.AdBlock.ruleCount} 条规则") { textDialog = "adsubs" }
+                    SettingRow("立即更新规则", "下载全部订阅") {
+                        android.widget.Toast.makeText(ctx, "正在更新…", android.widget.Toast.LENGTH_SHORT).show()
+                        com.cranecloud.yunsuo.browser.AdBlock.refreshAsync(ctx, s.adSubs) { n ->
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                android.widget.Toast.makeText(ctx, if (n > 0) "已更新，共 ${com.cranecloud.yunsuo.browser.AdBlock.ruleCount} 条规则" else "更新失败，请检查网络或订阅地址", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    SwitchRow("拦截弹窗", "网页自己弹出的新窗口一律拦下，点击打开的不受影响", s.blockPopups) { v -> set { it.copy(blockPopups = v) } }
+                    SwitchRow("视频嗅探", "自动发现网页里的 m3u8 / mp4 / 音频（不嗅探 YouTube）", s.sniffMedia) { v -> set { it.copy(sniffMedia = v) } }
+                    val wl = ctx.app.browserStore.whitelist
+                    if (wl.isNotEmpty()) SettingRow("广告拦截白名单", wl.joinToString("、")) {}
+                }
+            }
+            item {
                 Section("外观", "主题 动态取色 速度用 bit/s 显示") {
                     ChipRow("主题", listOf("跟随系统" to ThemeMode.SYSTEM, "浅色" to ThemeMode.LIGHT, "深色" to ThemeMode.DARK), s.theme) { v -> set { it.copy(theme = v) } }
                     if (Build.VERSION.SDK_INT >= 31) SwitchRow("动态取色", "跟随壁纸颜色（Material You）", s.dynamicColor) { v -> set { it.copy(dynamicColor = v) } }
@@ -239,6 +258,10 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
         "rename" -> TextDialog("重命名规则", "每行一条：正则 => 替换，新建任务时依次套用\n例如：^\\[.*?\\]\\s* =>（去掉开头的 [网站名]）", s.renameRules, { textDialog = null }) { t ->
             set { it.copy(renameRules = t) }; textDialog = null
+        }
+        "adsubs" -> TextDialog("广告规则订阅", "每行一个地址，支持 hosts 和 AdBlock「||域名^」格式\n默认 anti-AD（国内网站规则多）", s.adSubs, { textDialog = null }) { t ->
+            set { it.copy(adSubs = t.trim()) }; textDialog = null
+            com.cranecloud.yunsuo.browser.AdBlock.refreshAsync(ctx, t.trim()) {}
         }
         "move" -> TextDialog("下完移动到", "填目录路径，空 = 不移动\n例如 /storage/emulated/0/Movies", s.moveCompletedTo, { textDialog = null }) { t ->
             set { it.copy(moveCompletedTo = t.trim()) }; textDialog = null

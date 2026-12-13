@@ -12,8 +12,8 @@ android {
         applicationId = "com.cranecloud.yunsuo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         // BT 原生库只打 64 位 ARM，控制体积
         ndk { abiFilters += listOf("arm64-v8a") }
     }

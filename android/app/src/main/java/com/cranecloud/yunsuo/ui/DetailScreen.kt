@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -77,7 +78,7 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DetailScreen(id: String, onBack: () -> Unit, onLogs: () -> Unit) {
+fun DetailScreen(id: String, onBack: () -> Unit, onLogs: () -> Unit, onRefreshInBrowser: () -> Unit = {}) {
     val ctx = LocalContext.current
     val m = ctx.app.manager
     val views by m.views.collectAsState()
@@ -101,6 +102,8 @@ fun DetailScreen(id: String, onBack: () -> Unit, onLogs: () -> Unit) {
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("复制链接") }, { copyText(ctx, v.url); menu = false }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
                         if (v.kind != TaskKind.TORRENT) DropdownMenuItem({ Text("刷新链接") }, { refresh = true; menu = false }, leadingIcon = { Icon(Icons.Rounded.Link, null) })
+                        if (v.kind == TaskKind.HTTP && v.status != TaskStatus.COMPLETED) DropdownMenuItem({ Text("在浏览器里刷新链接") }, { menu = false; onRefreshInBrowser() },
+                            leadingIcon = { Icon(Icons.Rounded.Language, null) })
                         DropdownMenuItem({ Text("诊断日志") }, { menu = false; onLogs() }, leadingIcon = { Icon(Icons.Rounded.BugReport, null) })
                         if (v.status == TaskStatus.COMPLETED) DropdownMenuItem({ Text("分享文件") }, { shareFile(ctx, file); menu = false }, leadingIcon = { Icon(Icons.Rounded.Share, null) })
                         DropdownMenuItem({ Text("复制保存路径") }, { copyText(ctx, file.absolutePath); menu = false }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) })
