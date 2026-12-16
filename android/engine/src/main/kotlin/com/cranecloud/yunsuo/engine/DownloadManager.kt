@@ -243,14 +243,16 @@ class DownloadManager(
 
     @Synchronized
     private fun schedule() {
-        val max = env.settings.maxConcurrent.coerceIn(1, 30)
+        val st = env.settings
+        val max = if (st.sequential) 1 else st.maxConcurrent.coerceIn(1, 30)
         if (!networkAllowed()) return
         val d = today()
         if (d != trafficDay) { trafficDay = d; trafficToday = 0; trafficBlocked = false }
         val limit = env.settings.dailyLimitBytes
         if (limit <= 0) trafficBlocked = false
         if (trafficBlocked) { updateActive(); return }
-        val queued = tasks.values.filter { it.status == TaskStatus.QUEUED && it.id !in runners }.sortedBy { it.createdAt }
+        val queued = tasks.values.filter { it.status == TaskStatus.QUEUED && it.id !in runners }
+            .let { q -> if (st.newFirst && !st.sequential) q.sortedByDescending { it.createdAt } else q.sortedBy { it.createdAt } }
         for (t in queued) {
             if (runners.size >= max) break
             val onDone: (Runner) -> Unit = { done -> exec.execute { onRunnerFinished(done) } }

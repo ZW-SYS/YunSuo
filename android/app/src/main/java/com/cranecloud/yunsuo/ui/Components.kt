@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -65,6 +67,8 @@ fun fileKind(name: String): FileKind {
         "pdf" -> FileKind("文档", Icons.Rounded.PictureAsPdf, Color(0xFFEF4444))
         "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "epub", "md", "csv" -> FileKind("文档", Icons.Rounded.Description, Color(0xFF3B82F6))
         "iso", "img", "dmg", "bin" -> FileKind("镜像", Icons.Rounded.Album, Color(0xFF06B6D4))
+        "torrent" -> FileKind("种子", Icons.Rounded.Hub, Color(0xFF0EA5E9))
+        "srt", "ass", "ssa", "vtt", "sub", "sbv", "lrc", "idx", "smi", "sup" -> FileKind("字幕", Icons.Rounded.Subtitles, Color(0xFFEAB308))
         else -> FileKind("其他", Icons.Rounded.InsertDriveFile, Color(0xFF64748B))
     }
 }

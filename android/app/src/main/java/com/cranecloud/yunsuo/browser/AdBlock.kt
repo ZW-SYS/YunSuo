@@ -27,15 +27,52 @@ object AdBlock {
     )
     @Volatile private var block: Set<String> = BUILTIN
     @Volatile private var allow: Set<String> = emptySet()
+    /** 订阅解析结果（缓存，组合规则时用） */
+    @Volatile private var subBlock: Set<String> = emptySet()
+    @Volatile private var subAllow: Set<String> = emptySet()
+    /** 内置「成人网站弹窗广告」规则组开关、自定义规则 */
+    @Volatile var adultEnabled = true; private set
+    @Volatile private var custom = ""
     private val loading = AtomicBoolean(false)
     @Volatile var ruleCount = BUILTIN.size; private set
     @Volatile var lastUpdate = 0L; private set
+    /** 规则每变一次加一，浏览器扩展据此重新同步 */
+    @Volatile var version = 0; private set
+    var onChanged: (() -> Unit)? = null
+
+    val builtinCount get() = BUILTIN.size
+    val adultCount get() = AdultAds.DOMAINS.size
+    val subCount get() = subBlock.size
+
+    /** 设置变了：成人规则组开关、自定义规则。 */
+    fun configure(adult: Boolean, customRules: String) {
+        if (adult == adultEnabled && customRules == custom) return
+        adultEnabled = adult; custom = customRules
+        rebuild()
+    }
+
+    /** 给浏览器扩展的快照：拦截集合、放行集合。 */
+    fun snapshot(): Pair<Set<String>, Set<String>> = block to allow
+
+    @Synchronized
+    private fun rebuild() {
+        val b = HashSet<String>(BUILTIN); val a = HashSet<String>()
+        if (adultEnabled) b += AdultAds.DOMAINS
+        b += subBlock; a += subAllow
+        custom.lines().forEach { parseLine(it, b, a) }
+        block = b; allow = a; ruleCount = b.size
+        version++
+        onChanged?.invoke()
+    }
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "adblock").apply { mkdirs() }
 
     /** 读本地缓存；超过 7 天或从没下过就在后台更新订阅。 */
+    @Volatile private var inited = false
     fun init(ctx: Context, subs: String) {
+        if (inited) return
         if (!loading.compareAndSet(false, true)) return
+        inited = true
         Thread {
             try {
                 loadLocal(ctx)
@@ -46,11 +83,12 @@ object AdBlock {
     }
 
     private fun loadLocal(ctx: Context) {
-        val b = HashSet<String>(BUILTIN); val a = HashSet<String>()
+        val b = HashSet<String>(); val a = HashSet<String>()
         val files = dir(ctx).listFiles { f -> f.name.endsWith(".txt") }.orEmpty()
         files.forEach { f -> runCatching { f.bufferedReader().useLines { ls -> ls.forEach { parseLine(it, b, a) } } } }
-        block = b; allow = a; ruleCount = b.size
+        subBlock = b; subAllow = a
         lastUpdate = files.maxOfOrNull { it.lastModified() } ?: 0L
+        rebuild()
     }
 
     /** 下载全部订阅并重新加载。返回成功的条数。 */

@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cranecloud.yunsuo.BuildConfig
@@ -69,7 +70,7 @@ import com.cranecloud.yunsuo.engine.ProxyType
 
 @SuppressLint("BatteryLife")
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, initialQuery: String = "", focusSearch: Boolean = false, onNav: (com.cranecloud.yunsuo.Screen) -> Unit = {}) {
     val ctx = LocalContext.current
     val repo = ctx.app.settings
     val s by repo.state.collectAsState()
@@ -78,7 +79,9 @@ fun SettingsScreen(onBack: () -> Unit) {
     var proxyDialog by remember { mutableStateOf(false) }
     var uaDialog by remember { mutableStateOf(false) }
     var textDialog by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(initialQuery) }
+    val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(focusSearch) { if (focusSearch) runCatching { searchFocus.requestFocus() } }
     val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         runCatching {
@@ -118,7 +121,7 @@ fun SettingsScreen(onBack: () -> Unit) {
         ) {
             item {
                 OutlinedTextField(query, { query = it }, placeholder = { Text("搜索设置") }, singleLine = true,
-                    leadingIcon = { Icon(Icons.Rounded.Search, null) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp))
+                    leadingIcon = { Icon(Icons.Rounded.Search, null) }, modifier = Modifier.fillMaxWidth().focusRequester(searchFocus), shape = RoundedCornerShape(28.dp))
             }
             item {
                 Section("速度", "默认线程数 同时下载任务数 高级下载法 每线程分块数 末尾动态劈块 限流时自动降线程 强制 HTTP/1.1 预分配文件 写入缓冲 全局限速 按域名线程数") {
@@ -132,14 +135,15 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SwitchRow("强制 HTTP/1.1", "让每个线程走独立 TCP 连接；HTTP/2 会把所有线程挤进一条连接", s.engine.forceHttp11) { v -> eng { it.copy(forceHttp11 = v) } }
                     SwitchRow("预分配文件", "开始前一次性占好空间，写入更稳", s.engine.preallocate) { v -> eng { it.copy(preallocate = v) } }
                     ChipRow("写入缓冲", listOf(256, 512, 1024, 2048).map { "${it}K" to (it * 1024) }, s.engine.bufferBytes) { v -> eng { it.copy(bufferBytes = v) } }
-                    LimitRow(s.engine.globalSpeedLimit) { v -> eng { it.copy(globalSpeedLimit = v) } }
+                    SwitchRow("全局限速", if (s.speedLimitOn) speedLabel(s.speedLimitKb) else "不限速", s.speedLimitOn) { v -> set { it.copy(speedLimitOn = v) } }
+                    if (s.speedLimitOn) LimitRow(s.speedLimitKb * 1024L) { v -> set { it.copy(speedLimitKb = (v / 1024).toInt().coerceAtLeast(1)) } }
                 }
             }
             item {
                 Section("连接与重试", "重试次数 卡住多久重连 代理 User-Agent 忽略证书错误") {
-                    ChipRow("重试次数", listOf("无限" to -1, "5" to 5, "20" to 20, "100" to 100), s.engine.maxRetries) { v -> eng { it.copy(maxRetries = v) } }
+                    ChipRow("重试次数", listOf("不重试" to 0, "无限" to -1, "5" to 5, "20" to 20, "100" to 100), s.engine.maxRetries) { v -> eng { it.copy(maxRetries = v) } }
                     ChipRow("卡住多久重连", listOf("10秒" to 10_000L, "20秒" to 20_000L, "40秒" to 40_000L), s.engine.stallTimeoutMs) { v -> eng { it.copy(stallTimeoutMs = v) } }
-                    SettingRow("代理", proxyLabel(s.engine.proxy)) { proxyDialog = true }
+                    SettingRow("代理", if (s.proxyEnabled) proxyLabel(s.proxy) else "不使用" + if (s.proxy.host.isNotBlank()) "（已保存 ${s.proxy.host}）" else "") { proxyDialog = true }
                     SettingRow("User-Agent", when (s.engine.userAgent) { EngineSettings.UA_MOBILE -> "手机"; EngineSettings.UA_DESKTOP -> "电脑"; else -> "自定义" }) { uaDialog = true }
                     SwitchRow("忽略证书错误", "仅在自签名证书的内网服务器上开启", s.engine.trustAllCerts) { v -> eng { it.copy(trustAllCerts = v) } }
                 }
@@ -217,22 +221,13 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
             item {
-                Section("浏览器", "浏览器 搜索引擎 广告拦截 规则订阅 弹窗 嗅探 视频 书签 历史 白名单") {
+                Section("浏览器", "浏览器 搜索引擎 广告拦截 规则订阅 弹窗 嗅探 视频 书签 历史 白名单 扩展 火狐 插件 站点") {
                     ChipRow("搜索引擎", listOf("必应" to "bing", "百度" to "baidu", "谷歌" to "google", "搜狗" to "sogou"), s.searchEngine) { v -> set { it.copy(searchEngine = v) } }
-                    SwitchRow("广告拦截", "按域名拦掉广告和跟踪请求，规则每周自动更新", s.adBlock) { v -> set { it.copy(adBlock = v) } }
-                    SettingRow("广告规则订阅", "${s.adSubs.lines().count { it.trim().startsWith("http") }} 个订阅 · 当前 ${com.cranecloud.yunsuo.browser.AdBlock.ruleCount} 条规则") { textDialog = "adsubs" }
-                    SettingRow("立即更新规则", "下载全部订阅") {
-                        android.widget.Toast.makeText(ctx, "正在更新…", android.widget.Toast.LENGTH_SHORT).show()
-                        com.cranecloud.yunsuo.browser.AdBlock.refreshAsync(ctx, s.adSubs) { n ->
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                android.widget.Toast.makeText(ctx, if (n > 0) "已更新，共 ${com.cranecloud.yunsuo.browser.AdBlock.ruleCount} 条规则" else "更新失败，请检查网络或订阅地址", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                    SwitchRow("拦截弹窗", "网页自己弹出的新窗口一律拦下，点击打开的不受影响", s.blockPopups) { v -> set { it.copy(blockPopups = v) } }
+                    SwitchRow("广告拦截", "云梭自己的规则体系：内置规则 + 订阅 + 成人站弹窗规则组", s.adBlock) { v -> set { it.copy(adBlock = v) } }
                     SwitchRow("视频嗅探", "自动发现网页里的 m3u8 / mp4 / 音频（不嗅探 YouTube）", s.sniffMedia) { v -> set { it.copy(sniffMedia = v) } }
-                    val wl = ctx.app.browserStore.whitelist
-                    if (wl.isNotEmpty()) SettingRow("广告拦截白名单", wl.joinToString("、")) {}
+                    SettingRow("浏览器设置", "常规、书签、显示、隐私、网站权限、无障碍、高级") { onNav(com.cranecloud.yunsuo.Screen.BrowserPage("main")) }
+                    SettingRow("管理广告拦截规则", "订阅、内置规则组、自定义规则、白名单 · 当前 ${com.cranecloud.yunsuo.browser.AdBlock.ruleCount} 条") { onNav(com.cranecloud.yunsuo.Screen.BrowserPage("adrules")) }
+                    SettingRow("扩展", "安装火狐扩展（addons.mozilla.org 链接或本地 .xpi）") { onNav(com.cranecloud.yunsuo.Screen.BrowserPage("extensions")) }
                 }
             }
             item {
@@ -268,7 +263,9 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    if (proxyDialog) ProxyDialog(s.engine.proxy, { proxyDialog = false }) { p -> eng { it.copy(proxy = p) }; proxyDialog = false }
+    if (proxyDialog) ProxyDialog(if (s.proxyEnabled) s.proxy else s.proxy.copy(type = ProxyType.NONE), { proxyDialog = false }) { p ->
+        set { if (p.type == ProxyType.NONE) it.copy(proxyEnabled = false) else it.copy(proxy = p, proxyEnabled = p.host.isNotBlank()) }; proxyDialog = false
+    }
     if (uaDialog) UaDialog(s.engine.userAgent, { uaDialog = false }) { ua -> set { it.copy(desktopUa = ua == EngineSettings.UA_DESKTOP, engine = it.engine.copy(userAgent = ua)) }; uaDialog = false }
 }
 

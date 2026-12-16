@@ -83,6 +83,14 @@ import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Tab
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.ManageSearch
+import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.HorizontalDivider
 import com.cranecloud.yunsuo.engine.TaskStatus
 import com.cranecloud.yunsuo.engine.TaskView
 import java.io.File
@@ -97,7 +105,11 @@ private fun TaskView.matches(f: Filter) = when (f) {
 }
 
 @Composable
-fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (PendingAdd) -> Unit, onBatch: () -> Unit, onGrabber: () -> Unit, onFiles: (Category) -> Unit, onBrowser: () -> Unit) {
+fun HomeScreen(
+    onOpen: (String) -> Unit, onAdd: (PendingAdd) -> Unit, onFiles: (Category) -> Unit, onNav: (com.cranecloud.yunsuo.Screen) -> Unit,
+    onBrowser: () -> Unit, onTabs: () -> Unit, onExit: () -> Unit, onScanQr: () -> Unit,
+) {
+    val onSettings = { onNav(com.cranecloud.yunsuo.Screen.Settings()) }
     val ctx = LocalContext.current
     val m = ctx.app.manager
     val views by m.views.collectAsState()
@@ -106,6 +118,8 @@ fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (Pending
     var selected by remember { mutableStateOf(setOf<String>()) }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Set<String>?>(null) }
+    var folderDialog by remember { mutableStateOf(false) }
+    var exitConfirm by remember { mutableStateOf(false) }
     val selecting = selected.isNotEmpty()
     val shown = views.filter { it.matches(filter) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -138,8 +152,8 @@ fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (Pending
     androidx.compose.material3.ModalNavigationDrawer(
         drawerState = drawer, gesturesEnabled = !selecting,
         drawerContent = {
-            HomeDrawer(views, onCategory = { closeThen { onFiles(it) } }, onBrowser = { closeThen(onBrowser) },
-                onBatch = { closeThen(onBatch) }, onGrabber = { closeThen(onGrabber) }, onSettings = { closeThen(onSettings) })
+            HomeDrawer(views, onCategory = { closeThen { onFiles(it) } }, onNav = { s -> closeThen { onNav(s) } }, onBrowser = { closeThen(onBrowser) },
+                onExit = { closeThen { if (views.any { it.status.isActive || it.status == TaskStatus.QUEUED }) exitConfirm = true else onExit() } })
         },
     ) {
     Scaffold(
@@ -173,9 +187,25 @@ fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (Pending
                                 menu = false; onAdd(PendingAdd(urls = extractUrls(readClipboard(ctx)).ifEmpty { listOf("") }))
                             }, leadingIcon = { Icon(Icons.Rounded.Download, null) })
                             DropdownMenuItem({ Text("打开种子文件") }, { menu = false; pickTorrent.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")) }, leadingIcon = { Icon(Icons.Rounded.Hub, null) })
-                            DropdownMenuItem({ Text("导出未完成任务") }, { menu = false; exportTasks.launch("云梭任务.json") }, leadingIcon = { Icon(Icons.Rounded.Upload, null) })
-                            DropdownMenuItem({ Text("导入任务") }, { menu = false; importTasks.launch(arrayOf("application/json", "*/*")) }, leadingIcon = { Icon(Icons.Rounded.FileOpen, null) })
+                            DropdownMenuItem({ Text("扫码下载") }, { menu = false; onScanQr() }, leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, null) })
+                            DropdownMenuItem({ Text("管理打开的标签") }, { menu = false; onTabs() }, leadingIcon = { Icon(Icons.Rounded.Tab, null) })
+                            HorizontalDivider()
+                            DropdownMenuItem({ Text("电池优化") }, {
+                                menu = false
+                                val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+                                val i = if (!pm.isIgnoringBatteryOptimizations(ctx.packageName))
+                                    android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${ctx.packageName}"))
+                                else android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                runCatching { ctx.startActivity(i) }.onFailure { Toast.makeText(ctx, "打不开系统电池设置", Toast.LENGTH_SHORT).show() }
+                            }, leadingIcon = { Icon(Icons.Rounded.BatterySaver, null) })
+                            DropdownMenuItem({ Text("数据使用限制") }, { menu = false; onNav(com.cranecloud.yunsuo.Screen.Settings("流量")) }, leadingIcon = { Icon(Icons.Rounded.DataUsage, null) })
+                            DropdownMenuItem({ Text("搜索设置") }, { menu = false; onNav(com.cranecloud.yunsuo.Screen.Settings(focusSearch = true)) }, leadingIcon = { Icon(Icons.Rounded.ManageSearch, null) })
+                            DropdownMenuItem({ Text("授予文件夹权限") }, { menu = false; folderDialog = true }, leadingIcon = { Icon(Icons.Rounded.FolderShared, null) })
+                            DropdownMenuItem({ Text("导出数据") }, { menu = false; exportTasks.launch("云梭任务.json") }, leadingIcon = { Icon(Icons.Rounded.Upload, null) })
+                            DropdownMenuItem({ Text("导入数据") }, { menu = false; importTasks.launch(arrayOf("application/json", "*/*")) }, leadingIcon = { Icon(Icons.Rounded.FileOpen, null) })
+                            HorizontalDivider()
                             DropdownMenuItem({ Text("设置") }, { menu = false; onSettings() }, leadingIcon = { Icon(Icons.Rounded.Settings, null) })
+                            DropdownMenuItem({ Text("关于") }, { menu = false; onNav(com.cranecloud.yunsuo.Screen.About) }, leadingIcon = { Icon(Icons.Rounded.Info, null) })
                         }
                     },
                     scrollBehavior = scroll,
@@ -229,6 +259,13 @@ fun HomeScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onAdd: (Pending
 
     }
 
+    if (folderDialog) FolderPermissionDialog { folderDialog = false }
+    if (exitConfirm) AlertDialog(
+        onDismissRequest = { exitConfirm = false }, title = { Text("退出云梭？") },
+        text = { Text("正在进行的下载会暂停，下次打开再继续。") },
+        confirmButton = { TextButton({ exitConfirm = false; onExit() }) { Text("退出") } },
+        dismissButton = { TextButton({ exitConfirm = false }) { Text("取消") } },
+    )
     confirmDelete?.let { ids -> DeleteDialog(ids.size, onDismiss = { confirmDelete = null }) { files ->
         m.remove(ids, files); selected = emptySet(); confirmDelete = null
     } }

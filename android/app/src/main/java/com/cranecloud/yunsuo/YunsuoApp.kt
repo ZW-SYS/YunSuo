@@ -37,11 +37,18 @@ class YunsuoApp : Application() {
     lateinit var settings: SettingsRepo; private set
     lateinit var manager: DownloadManager; private set
     val browserStore by lazy { com.cranecloud.yunsuo.browser.BrowserStore(this) }
+    /** GeckoView 运行时：全局只能有一个，第一次打开浏览器时在主线程创建 */
+    val gecko: org.mozilla.geckoview.GeckoRuntime by lazy { com.cranecloud.yunsuo.browser.Gecko.create(this) }
+    /** 是否有界面在前台（用来决定能不能直接弹系统面板） */
+    @Volatile var foreground = false
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // GeckoView 的子进程（:tab、:gpu、:media…）也会走到这里，只在主进程初始化
+        if (!com.cranecloud.yunsuo.browser.Gecko.isMainProcess(this)) return
         settings = SettingsRepo(this)
+        com.cranecloud.yunsuo.browser.Favicons.init(this)
         createChannels()
         // 真正占住磁盘空间（setLength 在 ext4/f2fs 上只是稀疏文件）
         val allocator = FileAllocator { raf, size ->
@@ -54,13 +61,21 @@ class YunsuoApp : Application() {
         env.muxer = AndroidMuxer()
         TorrentEngine.init(this)
         manager = DownloadManager(TaskStore(File(filesDir, "tasks")), env, ::networkAllowed)
-        manager.runnerFactory = RunnerFactory { t, e, persist, done -> if (t.kind == TaskKind.TORRENT) TorrentRunner(t, e, persist, done) else null }
+        manager.runnerFactory = RunnerFactory { t, e, persist, done ->
+            when {
+                t.kind != TaskKind.TORRENT -> null
+                settings.value.disableBt -> com.cranecloud.yunsuo.bt.FailRunner(t, "BT 已在设置里禁用", persist, done)
+                else -> TorrentRunner(t, e, persist, done) { settings.value.sequential }
+            }
+        }
         scope.launch {
             manager.events.collect { ev ->
                 when (ev) {
                     is EngineEvent.Completed -> launch(Dispatchers.IO) {
                         PostProcess.onCompleted(this@YunsuoApp, ev.id)
                         unmarkScheduled(ev.id)
+                        // 下完从列表删除（只删记录，不删文件）
+                        if (settings.value.removeWhenDone) manager.remove(listOf(ev.id), false)
                     }
                     else -> {}
                 }
@@ -82,6 +97,8 @@ class YunsuoApp : Application() {
     fun applySettings() {
         manager.updateSettings(settings.value.engine)
         Scheduler.apply(this)
+        if (com.cranecloud.yunsuo.browser.Gecko.ready) com.cranecloud.yunsuo.browser.Gecko.applySettings(settings.value)
+        DownloadService.instance?.refreshLocks()
     }
 
     /** 统一新建入口：套用分类文件夹 / 重命名规则。 */
@@ -100,6 +117,8 @@ class YunsuoApp : Application() {
         set(v) { prefs.edit().putString("lastClip", v).apply() }
 
     private fun networkAllowed(): Boolean {
+        // 电量低于设定值且没充电：不开始新任务
+        if (com.cranecloud.yunsuo.service.PowerGuard.low(this, settings.value)) return false
         if (!settings.value.wifiOnly) return true
         val cm = getSystemService(ConnectivityManager::class.java)
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
@@ -115,12 +134,22 @@ class YunsuoApp : Application() {
         nm.createNotificationChannel(NotificationChannel(CH_PROGRESS, "下载进度", NotificationManager.IMPORTANCE_LOW).apply {
             setShowBadge(false); description = "下载中显示的常驻通知"
         })
-        nm.createNotificationChannel(NotificationChannel(CH_DONE, "下载完成 / 失败", NotificationManager.IMPORTANCE_DEFAULT))
+        // 完成通知：声音、振动由代码按设置播放，渠道本身静音；悬浮通知用高优先级渠道
+        runCatching { nm.deleteNotificationChannel("done") }
+        nm.createNotificationChannel(NotificationChannel(CH_DONE, "下载完成 / 失败", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(null, null); enableVibration(false)
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_POPUP, "下载完成（悬浮通知）", NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null); enableVibration(false)
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_ALERT, "提醒（电量、流量、Wi-Fi）", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     companion object {
         const val CH_PROGRESS = "progress"
-        const val CH_DONE = "done"
+        const val CH_DONE = "done_v2"
+        const val CH_POPUP = "done_popup"
+        const val CH_ALERT = "alert"
         lateinit var instance: YunsuoApp; private set
         val Context.app get() = applicationContext as YunsuoApp
     }

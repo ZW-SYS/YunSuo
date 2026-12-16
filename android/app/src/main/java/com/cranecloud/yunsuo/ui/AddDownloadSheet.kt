@@ -133,6 +133,7 @@ fun AddDownloadSheet(req: PendingAdd, onDismiss: () -> Unit) {
         if (batch) return@LaunchedEffect
         val u = url.trim()
         if (isTorrent) {
+            if (app.settings.value.disableBt) { probeError = "BT 已禁用（左上角抽屉 → 选项 → 禁用 BT）"; return@LaunchedEffect }
             probing = true
             val r = withContext(Dispatchers.IO) { runCatching { TorrentEngine.resolve(u) } }
             probing = false

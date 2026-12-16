@@ -42,7 +42,57 @@ data class AppSettings(
     val adSubs: String = DEFAULT_AD_SUBS,
     val blockPopups: Boolean = true,
     val sniffMedia: Boolean = true,
+    // ─── 抽屉「下载」「选项」「通知」 ───
+    /** 速度限制开关 + 数值（KB/s），关掉时保留数值 */
+    val speedLimitOn: Boolean = false,
+    val speedLimitKb: Int = 2048,
+    /** 代理开关；关掉时保留填好的代理 */
+    val proxyEnabled: Boolean = false,
+    val proxy: ProxyConfig = ProxyConfig(),
+    /** 电量低于这个百分比（且没在充电）时暂停下载，0 = 关 */
+    val batteryStop: Int = 0,
+    val priorityNew: Boolean = false,
+    val sequential: Boolean = false,
+    val disableBt: Boolean = false,
+    val wifiOffWhenDone: Boolean = false,
+    val removeWhenDone: Boolean = false,
+    val notifySound: Boolean = true,
+    val notifyVibrate: Boolean = false,
+    val notifyHeadsUp: Boolean = false,
+    // ─── 浏览器 ───
+    /** 内置规则组：成人网站弹窗 / 跳转广告 */
+    val adultAdBlock: Boolean = true,
+    /** 自定义规则，格式同订阅（hosts、||域名^、@@||域名^） */
+    val adCustomRules: String = "",
+    val webDark: Boolean = false,
+    val javascript: Boolean = true,
+    val desktopDefault: Boolean = false,
+    val forceContextMenu: Boolean = false,
+    /** 网页文字缩放（%） */
+    val textZoom: Int = 100,
+    /** 起始页壁纸：auto（跟随主题色）/ g1..g6（内置渐变）/ image（相册图片）/ none */
+    val startWallpaper: String = "auto",
+    val startLogo: Boolean = true,
+    val startRecent: Boolean = true,
+    val restoreTabs: Boolean = true,
+    val openAppLinks: Boolean = true,
+    val gpc: Boolean = false,
+    val httpsOnly: Boolean = false,
+    val strictTracking: Boolean = false,
+    val clearOnExit: Boolean = false,
+    /** 网站权限默认值：ask / block（通知只有 block） */
+    val permLocation: String = "ask",
+    val permCamera: String = "ask",
+    val permMic: String = "ask",
+    val autoplay: String = "block",
 ) {
+    /** 引擎设置里由开关派生出来的部分 */
+    fun normalized(): AppSettings = copy(engine = engine.copy(
+        globalSpeedLimit = if (speedLimitOn) speedLimitKb.coerceAtLeast(1) * 1024L else 0L,
+        proxy = if (proxyEnabled && proxy.type != ProxyType.NONE && proxy.host.isNotBlank()) proxy else ProxyConfig(),
+        sequential = sequential, newFirst = priorityNew,
+    ))
+
     companion object {
         const val DEFAULT_AD_SUBS = "https://anti-ad.net/easylist.txt"
         fun defaultDir(): String =
@@ -70,12 +120,12 @@ fun parseDomainThreads(text: String): Map<String, Int> = text.lines().mapNotNull
 
 class SettingsRepo(ctx: Context) {
     private val sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val _state = MutableStateFlow(load())
+    private val _state = MutableStateFlow(load().normalized())
     val state: StateFlow<AppSettings> = _state
     val value get() = _state.value
 
     fun update(f: (AppSettings) -> AppSettings) {
-        val n = f(_state.value)
+        val n = f(_state.value).normalized()
         _state.value = n
         save(n)
     }
@@ -101,7 +151,7 @@ class SettingsRepo(ctx: Context) {
             }
         }
         e.commit()
-        _state.value = load()
+        _state.value = load().normalized()
     }
 
     private fun load(): AppSettings {
@@ -160,6 +210,43 @@ class SettingsRepo(ctx: Context) {
             adSubs = sp.getString("adSubs", AppSettings.DEFAULT_AD_SUBS)!!,
             blockPopups = sp.getBoolean("blockPopups", true),
             sniffMedia = sp.getBoolean("sniffMedia", true),
+            speedLimitOn = sp.getBoolean("speedLimitOn", sp.getLong("globalSpeedLimit", 0) > 0),
+            speedLimitKb = sp.getInt("speedLimitKb", sp.getLong("globalSpeedLimit", 0).takeIf { it > 0 }?.let { (it / 1024).toInt() } ?: 2048),
+            proxyEnabled = sp.getBoolean("proxyEnabled", sp.getString("proxyType", "NONE") != "NONE"),
+            proxy = ProxyConfig(
+                type = runCatching { ProxyType.valueOf(sp.getString("proxyType", "NONE")!!) }.getOrDefault(ProxyType.NONE),
+                host = sp.getString("proxyHost", "")!!, port = sp.getInt("proxyPort", 0),
+                user = sp.getString("proxyUser", "")!!, password = sp.getString("proxyPass", "")!!,
+            ),
+            batteryStop = sp.getInt("batteryStop", 0),
+            priorityNew = sp.getBoolean("priorityNew", false),
+            sequential = sp.getBoolean("sequential", false),
+            disableBt = sp.getBoolean("disableBt", false),
+            wifiOffWhenDone = sp.getBoolean("wifiOffWhenDone", false),
+            removeWhenDone = sp.getBoolean("removeWhenDone", false),
+            notifySound = sp.getBoolean("notifySound", true),
+            notifyVibrate = sp.getBoolean("notifyVibrate", false),
+            notifyHeadsUp = sp.getBoolean("notifyHeadsUp", false),
+            adultAdBlock = sp.getBoolean("adultAdBlock", true),
+            adCustomRules = sp.getString("adCustomRules", "")!!,
+            webDark = sp.getBoolean("webDark", false),
+            javascript = sp.getBoolean("javascript", true),
+            desktopDefault = sp.getBoolean("desktopDefault", false),
+            forceContextMenu = sp.getBoolean("forceContextMenu", false),
+            textZoom = sp.getInt("textZoom", 100),
+            startWallpaper = sp.getString("startWallpaper", "auto")!!,
+            startLogo = sp.getBoolean("startLogo", true),
+            startRecent = sp.getBoolean("startRecent", true),
+            restoreTabs = sp.getBoolean("restoreTabs", true),
+            openAppLinks = sp.getBoolean("openAppLinks", true),
+            gpc = sp.getBoolean("gpc", false),
+            httpsOnly = sp.getBoolean("httpsOnly", false),
+            strictTracking = sp.getBoolean("strictTracking", false),
+            clearOnExit = sp.getBoolean("clearOnExit", false),
+            permLocation = sp.getString("permLocation", "ask")!!,
+            permCamera = sp.getString("permCamera", "ask")!!,
+            permMic = sp.getString("permMic", "ask")!!,
+            autoplay = sp.getString("autoplay", "block")!!,
             schedule = Schedule(
                 enabled = sp.getBoolean("schedEnabled", false),
                 start = sp.getString("schedStart", "01:00")!!, stop = sp.getString("schedStop", "07:00")!!,
@@ -181,8 +268,20 @@ class SettingsRepo(ctx: Context) {
             .putBoolean("forceHttp11", e.forceHttp11).putBoolean("preallocate", e.preallocate)
             .putInt("bufferBytes", e.bufferBytes).putBoolean("autoRename", e.autoRename)
             .putBoolean("adaptiveThreads", e.adaptiveThreads).putString("customUa", customUa)
-            .putString("proxyType", e.proxy.type.name).putString("proxyHost", e.proxy.host).putInt("proxyPort", e.proxy.port)
-            .putString("proxyUser", e.proxy.user).putString("proxyPass", e.proxy.password)
+            .putString("proxyType", s.proxy.type.name).putString("proxyHost", s.proxy.host).putInt("proxyPort", s.proxy.port)
+            .putString("proxyUser", s.proxy.user).putString("proxyPass", s.proxy.password).putBoolean("proxyEnabled", s.proxyEnabled)
+            .putBoolean("speedLimitOn", s.speedLimitOn).putInt("speedLimitKb", s.speedLimitKb)
+            .putInt("batteryStop", s.batteryStop).putBoolean("priorityNew", s.priorityNew).putBoolean("sequential", s.sequential)
+            .putBoolean("disableBt", s.disableBt).putBoolean("wifiOffWhenDone", s.wifiOffWhenDone).putBoolean("removeWhenDone", s.removeWhenDone)
+            .putBoolean("notifySound", s.notifySound).putBoolean("notifyVibrate", s.notifyVibrate).putBoolean("notifyHeadsUp", s.notifyHeadsUp)
+            .putBoolean("adultAdBlock", s.adultAdBlock).putString("adCustomRules", s.adCustomRules)
+            .putBoolean("webDark", s.webDark).putBoolean("javascript", s.javascript).putBoolean("desktopDefault", s.desktopDefault)
+            .putBoolean("forceContextMenu", s.forceContextMenu).putInt("textZoom", s.textZoom)
+            .putString("startWallpaper", s.startWallpaper).putBoolean("startLogo", s.startLogo).putBoolean("startRecent", s.startRecent)
+            .putBoolean("restoreTabs", s.restoreTabs).putBoolean("openAppLinks", s.openAppLinks)
+            .putBoolean("gpc", s.gpc).putBoolean("httpsOnly", s.httpsOnly).putBoolean("strictTracking", s.strictTracking)
+            .putBoolean("clearOnExit", s.clearOnExit).putString("permLocation", s.permLocation).putString("permCamera", s.permCamera)
+            .putString("permMic", s.permMic).putString("autoplay", s.autoplay)
             .putBoolean("trustAllCerts", e.trustAllCerts)
             .putString("downloadDir", s.downloadDir).putString("theme", s.theme.name)
             .putBoolean("dynamicColor", s.dynamicColor).putBoolean("speedInBits", s.speedInBits)

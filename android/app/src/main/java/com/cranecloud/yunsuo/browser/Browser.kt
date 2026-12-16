@@ -1,6 +1,5 @@
 package com.cranecloud.yunsuo.browser
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -8,22 +7,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.Message
-import android.util.Base64
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.GeolocationPermissions
-import android.webkit.JavascriptInterface
-import android.webkit.PermissionRequest
-import android.webkit.URLUtil
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,92 +14,229 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.cranecloud.yunsuo.YunsuoApp.Companion.app
-import com.cranecloud.yunsuo.engine.EngineSettings
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.BasicSelectionActionDelegate
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebResponse
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 网页里发现的媒体地址 */
-data class Sniffed(val url: String, val type: String, val referer: String?, val title: String, val time: Long = System.currentTimeMillis())
+data class Sniffed(val url: String, val type: String, val referer: String?, val title: String, val size: Long = -1, val time: Long = System.currentTimeMillis())
 
 /** 长按网页内容 */
-data class LongPress(val link: String?, val image: String?, val tab: Tab)
+data class LongPress(val link: String?, val image: String?, val media: String?, val linkText: String?, val tab: Tab)
 
-class Tab(val id: Long, val incognito: Boolean) {
-    var web: WebView? = null
+/** 页内查找结果 */
+data class FindState(val query: String, val current: Int, val total: Int)
+
+class Tab(val id: Long, val incognito: Boolean, var session: GeckoSession) {
     var title by mutableStateOf("")
     var url by mutableStateOf("")
     var progress by mutableIntStateOf(100)
     var canBack by mutableStateOf(false)
     var canForward by mutableStateOf(false)
     var desktop by mutableStateOf(false)
+    var js by mutableStateOf(true)
+    var secure by mutableStateOf(false)
     var blocked by mutableIntStateOf(0)
     var popupsBlocked by mutableIntStateOf(0)
+    var crashed by mutableStateOf(false)
+    var thumb by mutableStateOf<Bitmap?>(null)
     val media = mutableStateListOf<Sniffed>()
-    /** 后台线程读的当前页面地址 */
-    @Volatile var pageUrl: String = ""
-    @Volatile var pageTitle: String = ""
+    /** 内置扩展里的标签 id（用来对应后台的拦截 / 嗅探事件） */
+    @Volatile var extTabId = -1
+    /** 内容脚本的通信口（每次换页面会重连） */
+    var port: WebExtension.Port? = null
+    /** 恢复标签时先不加载，切过来再加载 */
+    var lazyUrl: String? = null
+    var state: GeckoSession.SessionState? = null
     val host get() = runCatching { Uri.parse(url).host }.getOrNull()
+    val isBlank get() = url.isBlank() || url == "about:blank"
 }
 
 interface BrowserCallbacks {
     fun onDownload(url: String, headers: Map<String, String>, fileName: String?)
-    fun chooseFile(cb: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
+    fun chooseFile(mimeTypes: Array<String>, multiple: Boolean, done: (Array<Uri>?) -> Unit)
+    fun requestAndroidPermissions(perms: Array<String>, done: (Boolean) -> Unit)
 }
 
-class BrowserController(private val activity: Activity, val store: BrowserStore, private val cb: BrowserCallbacks) {
+/**
+ * GeckoView 浏览器：每个标签一个 GeckoSession，界面上只有一个 GeckoView，切标签时换 session。
+ * 广告拦截 / 嗅探在内置扩展里做，这里处理导航、下载接管、弹窗、权限、长按等。
+ */
+class BrowserController(val activity: Activity, val store: BrowserStore, internal val cb: BrowserCallbacks) : ExtensionListener {
+    val runtime = activity.app.gecko
     val tabs = mutableStateListOf<Tab>()
     var current by mutableIntStateOf(0)
     val tab: Tab? get() = tabs.getOrNull(current)
-    var customView by mutableStateOf<View?>(null); private set
-    private var customCallback: WebChromeClient.CustomViewCallback? = null
+    var fullscreen by mutableStateOf(false); private set
     var longPress by mutableStateOf<LongPress?>(null)
-    /** 元素隐藏模式：下一次点击隐藏被点的元素 */
     var pickMode by mutableStateOf(false)
-    /** 正在为这个任务找新链接（链接过期刷新） */
     var refreshTaskId by mutableStateOf<String?>(null)
+    var find by mutableStateOf<FindState?>(null)
+    /** 从主页「管理打开的标签」进来时直接弹出标签页 */
+    var showTabs by mutableStateOf(false)
+    /** 已安装的火狐扩展（不含内置） */
+    val extensions = mutableStateListOf<WebExtension>()
+    val extActions = androidx.compose.runtime.mutableStateMapOf<String, WebExtension.Action>()
     private val main = Handler(Looper.getMainLooper())
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var nextId = 1L
-    private val settings get() = activity.app.settings.value
+    internal val settings get() = activity.app.settings.value
+    private val pendingReq = ConcurrentHashMap<Int, CompletableDeferred<JSONObject?>>()
+    private val reqSeq = AtomicInteger(1)
+    /** 还没对上标签的后台事件（握手前到达） */
+    private val orphan = HashMap<Int, MutableList<() -> Unit>>()
+    internal val prompts = Prompts(this)
+
+    val view: GeckoView by lazy {
+        GeckoView(activity).apply {
+            layoutParams = android.view.ViewGroup.LayoutParams(-1, -1)
+            coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
+        }
+    }
+
+    init {
+        Gecko.listener = this
+        store.onRulesChanged = { Gecko.syncWhite(); Gecko.syncPage() }
+        Gecko.withExt { e -> tabs.forEach { attachExt(it, e) } }
+        refreshExtensions()
+    }
+
+    // ───────────── 标签 ─────────────
+
+    private fun newSession(incognito: Boolean): GeckoSession {
+        val s = settings
+        return GeckoSession(GeckoSessionSettings.Builder()
+            .usePrivateMode(incognito)
+            .useTrackingProtection(true)
+            .allowJavascript(s.javascript)
+            .userAgentMode(if (s.desktopDefault) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .viewportMode(if (s.desktopDefault) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .suspendMediaWhenInactive(false)
+            .build())
+    }
+
+    /** open=false 用于 Gecko 自己打开的新窗口（onNewSession / 扩展 tabs.create） */
+    private fun makeTab(incognito: Boolean, open: Boolean = true, session: GeckoSession? = null): Tab {
+        val t = Tab(nextId++, incognito, session ?: newSession(incognito))
+        t.desktop = settings.desktopDefault
+        t.js = settings.javascript
+        setup(t)
+        if (open && !t.session.isOpen) t.session.open(runtime)
+        return t
+    }
 
     fun newTab(url: String? = null, incognito: Boolean = false, foreground: Boolean = true): Tab {
-        val t = Tab(nextId++, incognito)
-        val at = if (tabs.isEmpty()) 0 else (current + 1).coerceAtMost(tabs.size)
-        tabs.add(at, t)
-        if (foreground || tabs.size == 1) current = at
+        val t = makeTab(incognito)
+        insert(t, foreground)
         if (!url.isNullOrBlank()) load(t, url)
         return t
     }
 
-    fun select(t: Tab) { val i = tabs.indexOf(t); if (i >= 0) { tab?.web?.onPause(); current = i; t.web?.onResume() } }
+    private fun insert(t: Tab, foreground: Boolean) {
+        val at = if (tabs.isEmpty()) 0 else (current + 1).coerceAtMost(tabs.size)
+        tabs.add(at, t)
+        if (foreground || tabs.size == 1) select(t) else t.session.setActive(false)
+    }
+
+    fun select(t: Tab) {
+        val i = tabs.indexOf(t); if (i < 0) return
+        val old = tab
+        if (old != null && old !== t) {
+            captureThumb(old); old.session.setActive(false)
+            runCatching { runtime.webExtensionController.setTabActive(old.session, false) }
+        }
+        current = i
+        if (view.session !== t.session) { view.releaseSession(); view.setSession(t.session) }
+        t.session.setActive(true)
+        runtime.webExtensionController.setTabActive(t.session, true)
+        t.lazyUrl?.let { u -> t.lazyUrl = null; load(t, u) }
+        find = null
+    }
 
     fun closeTab(t: Tab) {
         val i = tabs.indexOf(t); if (i < 0) return
+        val wasCurrent = i == current
         tabs.removeAt(i)
-        destroyWeb(t)
+        if (view.session === t.session) view.releaseSession()
+        runCatching { t.session.close() }
         if (tabs.isEmpty()) { current = 0; return }
-        if (current >= tabs.size || i < current) current = (current - 1).coerceAtLeast(0)
-        if (t.incognito && tabs.none { it.incognito }) clearIncognitoTraces()
+        if (i < current) current-- 
+        if (current >= tabs.size) current = tabs.size - 1
+        if (wasCurrent) select(tabs[current])
     }
 
-    fun closeAll() { tabs.toList().forEach { destroyWeb(it) }; tabs.clear(); current = 0; clearIncognitoTraces() }
-
-    private fun clearIncognitoTraces() { WebView(activity).apply { clearCache(true); destroy() } }
-
-    private fun destroyWeb(t: Tab) {
-        t.web?.let { w -> (w.parent as? ViewGroup)?.removeView(w); w.stopLoading(); w.destroy() }
-        t.web = null
+    fun closeAll() {
+        view.releaseSession()
+        tabs.toList().forEach { runCatching { it.session.close() } }
+        tabs.clear(); current = 0
     }
 
-    /** 回到起始页（关掉当前网页） */
-    fun goHome(t: Tab) { t.url = ""; t.title = ""; t.web?.let { destroyWeb(t) }; t.media.clear(); t.blocked = 0 }
+    /** 克隆标签：带上后退历史 */
+    fun cloneTab(t: Tab) {
+        val n = makeTab(t.incognito)
+        insert(n, true)
+        val st = t.state
+        if (st != null) n.session.restoreState(st) else if (!t.isBlank) load(n, t.url)
+    }
+
+    /** 保存（非无痕）标签到磁盘，下次打开浏览器恢复 */
+    fun saveTabs() {
+        if (tabs.isEmpty()) return
+        store.saveTabs(tabs.filter { !it.incognito && (!it.isBlank || it.lazyUrl != null) }.map { Page(it.title, it.lazyUrl ?: it.url) })
+    }
+
+    fun restoreTabs(): Boolean {
+        val saved = store.loadTabs()
+        store.clearSavedTabs()
+        if (saved.isEmpty()) return false
+        saved.forEachIndexed { i, p ->
+            val t = makeTab(false)
+            t.title = p.title; t.url = p.url
+            tabs.add(t)
+            if (i == saved.lastIndex) select(t) else { t.lazyUrl = p.url; t.session.setActive(false) }
+        }
+        return true
+    }
+
+    fun goHome(t: Tab) {
+        t.session.loadUri("about:blank")
+        t.url = ""; t.title = ""; t.media.clear(); t.blocked = 0; t.popupsBlocked = 0
+    }
 
     fun load(t: Tab, input: String) {
         val url = toUrl(input) ?: return
-        if (!url.startsWith("http") && !url.startsWith("file:") && !url.startsWith("about:")) { if (handleScheme(url, true)) return }
-        val w = t.web ?: createWeb(t).also { t.web = it }
+        val low = url.lowercase()
+        if (!low.startsWith("http") && !low.startsWith("about:") && !low.startsWith("data:") && !low.startsWith("view-source:")
+            && !low.startsWith("moz-extension:") && !low.startsWith("resource:") && !low.startsWith("file:")) {
+            if (handleScheme(url, true)) return
+        }
+        applySite(t, Uri.parse(url).host)
         t.url = url
-        w.loadUrl(url)
+        t.crashed = false
+        t.session.loadUri(url)
+    }
+
+    fun loadHtml(t: Tab, html: String, base: String? = null) {
+        t.session.load(GeckoSession.Loader().data(html.toByteArray(), "text/html"))
+        if (base != null) t.url = base
     }
 
     fun toUrl(input: String): String? {
@@ -126,7 +246,11 @@ class BrowserController(private val activity: Activity, val store: BrowserStore,
         val looksLikeHost = ' ' !in s && (Regex("^[^/\\s]+\\.[a-zA-Z]{2,}(:\\d+)?(/.*)?$").matches(s) ||
             Regex("^(localhost|\\d{1,3}(\\.\\d{1,3}){3})(:\\d+)?(/.*)?$").matches(s))
         if (looksLikeHost) return if (s.startsWith("localhost") || s[0].isDigit()) "http://$s" else "https://$s"
-        val q = Uri.encode(s)
+        return searchUrl(s)
+    }
+
+    fun searchUrl(q0: String): String {
+        val q = Uri.encode(q0)
         return when (settings.searchEngine) {
             "baidu" -> "https://www.baidu.com/s?wd=$q"
             "google" -> "https://www.google.com/search?q=$q"
@@ -137,228 +261,436 @@ class BrowserController(private val activity: Activity, val store: BrowserStore,
 
     fun setDesktop(t: Tab, on: Boolean) {
         t.desktop = on
-        t.web?.settings?.apply { userAgentString = if (on) EngineSettings.UA_DESKTOP else null }
-        t.web?.reload()
+        t.session.settings.setUserAgentMode(if (on) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+        t.session.settings.setViewportMode(if (on) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+        if (!t.isBlank) t.session.reload()
+    }
+
+    fun setJs(t: Tab, on: Boolean) {
+        t.js = on
+        t.session.settings.setAllowJavascript(on)
+        if (!t.isBlank) t.session.reload()
+    }
+
+    /** 站点设置：打开某个网站前套用它单独的 JS / 桌面版设置 */
+    private fun applySite(t: Tab, host: String?) {
+        val site = store.site(host?.lowercase()) ?: return
+        site.js?.let { if (it != t.js) { t.js = it; t.session.settings.setAllowJavascript(it) } }
+        site.desktop?.let { d ->
+            if (d != t.desktop) {
+                t.desktop = d
+                t.session.settings.setUserAgentMode(if (d) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+                t.session.settings.setViewportMode(if (d) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            }
+        }
+    }
+
+    fun reloadCrashed(t: Tab) {
+        val url = t.url
+        val old = t.session
+        if (view.session === old) view.releaseSession()
+        runCatching { old.close() }
+        t.session = newSession(t.incognito)
+        setup(t)
+        t.session.open(runtime)
+        t.crashed = false
+        if (tab === t) { view.setSession(t.session); t.session.setActive(true) }
+        if (url.isNotBlank()) load(t, url)
+    }
+
+    /** 规则改动是异步发给扩展的，稍等一下再刷新页面 */
+    fun reloadSoon(t: Tab) { if (!t.isBlank) main.postDelayed({ runCatching { t.session.reload() } }, 250) }
+
+    fun exitFullscreen() { tab?.session?.exitFullScreen() }
+
+    private fun captureThumb(t: Tab) {
+        if (t.isBlank || view.session !== t.session) return
+        runCatching {
+            view.capturePixels().accept({ b ->
+                if (b != null) t.thumb = Bitmap.createScaledBitmap(b, 360, (360f * b.height / b.width).toInt().coerceAtLeast(1), true)
+            }, {})
+        }
+    }
+    fun captureCurrentThumb() { tab?.let { captureThumb(it) } }
+
+    // ───────────── 内容脚本请求 ─────────────
+
+    /** 让当前页面的内容脚本执行一个操作并返回结果 */
+    suspend fun pageRequest(t: Tab, op: String, timeoutMs: Long = 4000): JSONObject? {
+        val p = t.port ?: return null
+        val id = reqSeq.getAndIncrement()
+        val d = CompletableDeferred<JSONObject?>()
+        pendingReq[id] = d
+        runCatching { p.postMessage(JSONObject().put("t", "req").put("id", id).put("op", op)) }.onFailure { pendingReq.remove(id); return null }
+        return withTimeoutOrNull(timeoutMs) { d.await() }.also { pendingReq.remove(id) }
     }
 
     fun startPick() {
-        val w = tab?.web ?: return
+        val t = tab ?: return
+        if (t.port == null) { toast("页面还没准备好，稍后再试"); return }
         pickMode = true
-        w.evaluateJavascript(PICK_JS, null)
+        scope.launch { pageRequest(t, "pick") }
     }
 
-    fun cancelPick() { pickMode = false; tab?.web?.reload() }
+    fun cancelPick() { pickMode = false; tab?.session?.reload() }
 
-    fun hideCustomView() { customCallback?.onCustomViewHidden(); customView = null; customCallback = null }
+    fun findInPage(q: String, backwards: Boolean = false) {
+        val t = tab ?: return
+        if (q.isEmpty()) { t.session.finder.clear(); find = FindState("", 0, 0); return }
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else 0
+        t.session.finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
+        t.session.finder.find(q, flags).accept({ r -> if (r != null) find = FindState(q, r.current, r.total) }, {})
+    }
+    fun closeFind() { tab?.session?.finder?.clear(); find = null }
 
-    fun onPause() { tab?.web?.onPause() }
-    fun onResume() { tab?.web?.onResume() }
-    fun destroy() { closeAll() }
+    /** 下载时带上的请求头：内置扩展记录的 Cookie / Referer / UA */
+    suspend fun headersFor(url: String, t: Tab?): Map<String, String> {
+        val h = LinkedHashMap<String, String>()
+        val j = Gecko.headersFor(url, t?.incognito == true)
+        val ref = j?.optString("referer")?.takeIf { it.isNotBlank() } ?: t?.url?.takeIf { it.startsWith("http") }
+        ref?.let { h["Referer"] = it }
+        j?.optString("cookie")?.takeIf { it.isNotBlank() }?.let { h["Cookie"] = it }
+        val ua = j?.optString("ua")?.takeIf { it.isNotBlank() } ?: t?.let { userAgent(it) }
+        ua?.let { h["User-Agent"] = it }
+        return h
+    }
 
-    // ─────────── 内部 ───────────
+    suspend fun userAgent(t: Tab): String? {
+        val d = CompletableDeferred<String?>()
+        runCatching { t.session.userAgent.accept({ d.complete(it) }, { d.complete(null) }) }.onFailure { d.complete(null) }
+        return withTimeoutOrNull(1500) { d.await() }
+    }
+
+    // ───────────── 扩展 ─────────────
+
+    fun refreshExtensions() {
+        runtime.webExtensionController.list().accept({ list ->
+            val user = list.orEmpty().filter { !it.isBuiltIn }
+            extensions.clear(); extensions.addAll(user)
+            user.forEach { hookExtension(it) }
+        }, {})
+    }
+
+    /** 给用户安装的扩展挂上标签 / 按钮回调 */
+    fun hookExtension(e: WebExtension) {
+        e.setTabDelegate(object : WebExtension.TabDelegate {
+            override fun onNewTab(source: WebExtension, details: WebExtension.CreateTabDetails): GeckoResult<GeckoSession> {
+                val t = makeTab(tab?.incognito == true, open = false)
+                details.url?.let { t.url = it }
+                insert(t, details.active != false)
+                return GeckoResult.fromValue(t.session)
+            }
+            override fun onOpenOptionsPage(source: WebExtension) {
+                source.metaData.optionsPageUrl?.let { newTab(it) }
+            }
+        })
+        e.setActionDelegate(object : WebExtension.ActionDelegate {
+            override fun onBrowserAction(ext: WebExtension, session: GeckoSession?, action: WebExtension.Action) {
+                if (session == null) extActions[ext.id] = action
+            }
+            override fun onOpenPopup(ext: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession> = popup()
+            override fun onTogglePopup(ext: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession> = popup()
+        })
+        tabs.forEach { t -> attachUserExt(t, e) }
+    }
+
+    private fun popup(): GeckoResult<GeckoSession> {
+        val t = makeTab(tab?.incognito == true, open = true)
+        insert(t, true)
+        return GeckoResult.fromValue(t.session)
+    }
+
+    private fun attachUserExt(t: Tab, e: WebExtension) {
+        t.session.webExtensionController.setTabDelegate(e, object : WebExtension.SessionTabDelegate {
+            override fun onCloseTab(source: WebExtension?, session: GeckoSession): GeckoResult<AllowOrDeny> {
+                tabs.firstOrNull { it.session === session }?.let { closeTab(it) }
+                return GeckoResult.allow()
+            }
+            override fun onUpdateTab(source: WebExtension, session: GeckoSession, details: WebExtension.UpdateTabDetails): GeckoResult<AllowOrDeny> {
+                if (details.active == true) tabs.firstOrNull { it.session === session }?.let { select(it) }
+                return GeckoResult.allow()
+            }
+        })
+    }
+
+    // ───────────── 后台事件（内置扩展） ─────────────
+
+    private fun tabByExtId(id: Int) = tabs.firstOrNull { it.extTabId == id }
+
+    private fun dispatch(tabId: Int, f: (Tab) -> Unit) {
+        main.post {
+            val t = tabByExtId(tabId)
+            if (t != null) f(t) else orphan.getOrPut(tabId) { mutableListOf() }.let { l -> if (l.size < 100) l += { tabByExtId(tabId)?.let(f) } }
+        }
+    }
+
+    override fun onBlocked(tabId: Int, count: Int) = dispatch(tabId) { it.blocked += count }
+
+    override fun onMedia(tabId: Int, url: String, type: String, size: Long) = dispatch(tabId) { t ->
+        if (!settings.sniffMedia || url.isBlank()) return@dispatch
+        val key = url.substringBefore('?')
+        val s = Sniffed(url, type, t.url, t.title, size)
+        val i = t.media.indexOfFirst { it.url.substringBefore('?') == key }
+        if (i >= 0) t.media[i] = s else t.media.add(s)
+    }
+
+    // ───────────── 每个标签的回调 ─────────────
+
+    private fun attachExt(t: Tab, e: WebExtension) {
+        t.session.webExtensionController.setMessageDelegate(e, object : WebExtension.MessageDelegate {
+            override fun onConnect(port: WebExtension.Port) {
+                t.port = port
+                port.setDelegate(object : WebExtension.PortDelegate {
+                    override fun onPortMessage(message: Any, port: WebExtension.Port) { onContentMessage(t, message as? JSONObject ?: return) }
+                    override fun onDisconnect(port: WebExtension.Port) { if (t.port === port) t.port = null }
+                })
+            }
+        }, Gecko.NATIVE_APP)
+    }
+
+    private fun onContentMessage(t: Tab, m: JSONObject) {
+        when (m.optString("t")) {
+            "hello" -> {
+                val id = m.optInt("tabId", -1)
+                if (id >= 0) { t.extTabId = id; orphan.remove(id)?.forEach { it() } }
+            }
+            "icon" -> if (!t.incognito) {
+                val page = t.url.ifBlank { m.optString("url") }
+                val icon = m.optString("url").takeIf { it.isNotBlank() }
+                // 之前只拿到 16px 的 favicon.ico 时，用页面报告的高清图标替换
+                Favicons.ensure(page, icon, force = icon != null && Favicons.small(page))
+            }
+            "hidden" -> {
+                if (!pickMode) return
+                pickMode = false
+                val host = t.host ?: m.optString("host")
+                if (host.isNullOrBlank()) return
+                store.addHideRule(host, m.optString("selector"))
+                toast("已隐藏，以后打开 $host 也会自动隐藏")
+            }
+            "popup" -> t.popupsBlocked++
+            "res" -> pendingReq.remove(m.optInt("id"))?.complete(m.optJSONObject("data"))
+        }
+    }
+
+    private fun setup(t: Tab) {
+        val s = t.session
+        Gecko.ext?.let { attachExt(t, it) }
+        extensions.forEach { attachUserExt(t, it) }
+        s.selectionActionDelegate = BasicSelectionActionDelegate(activity)
+        s.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
+                val u = url.orEmpty()
+                if (u.substringBefore('#') != t.url.substringBefore('#')) { t.media.clear(); t.blocked = 0; t.popupsBlocked = 0; t.thumb = null }
+                t.url = if (u == "about:blank") "" else u
+            }
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.canBack = canGoBack }
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { t.canForward = canGoForward }
+
+            override fun onLoadRequest(session: GeckoSession, req: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
+                val uri = req.uri
+                val low = uri.lowercase()
+                if (low.startsWith("http:") || low.startsWith("https:")) {
+                    val host = runCatching { Uri.parse(uri).host?.lowercase() }.getOrNull()
+                    val st = settings
+                    if (st.adBlock && !req.isDirectNavigation && !req.isRedirect && host != null && !store.isWhitelisted(t.host) && !store.isWhitelisted(host)) {
+                        // 没有用户手势的整页跳转到广告域名；或点击被劫持跳到成人广告联盟
+                        val adult = st.adultAdBlock && AdultAds.DOMAINS.any { host == it || host.endsWith(".$it") }
+                        if (adult || (!req.hasUserGesture && !t.isBlank && AdBlock.isBlocked(host))) {
+                            t.popupsBlocked++
+                            return GeckoResult.deny()
+                        }
+                    }
+                    if (req.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) applySite(t, host)
+                    return GeckoResult.allow()
+                }
+                if (low.startsWith("about:") || low.startsWith("data:") || low.startsWith("blob:") || low.startsWith("resource:")
+                    || low.startsWith("moz-extension:") || low.startsWith("view-source:") || low.startsWith("file:") || low.startsWith("javascript:")) return GeckoResult.allow()
+                handleScheme(uri, req.hasUserGesture || req.isDirectNavigation)
+                return GeckoResult.deny()
+            }
+
+            override fun onSubframeLoadRequest(session: GeckoSession, req: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
+                val low = req.uri.lowercase()
+                return if (low.startsWith("http") || low.startsWith("about:") || low.startsWith("data:") || low.startsWith("blob:") || low.startsWith("moz-extension:")) GeckoResult.allow()
+                else GeckoResult.deny()
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                val host = runCatching { Uri.parse(uri).host?.lowercase() }.getOrNull()
+                if (settings.adBlock && host != null && !store.isWhitelisted(t.host) && AdBlock.isBlocked(host)) {
+                    t.popupsBlocked++
+                    return null
+                }
+                val n = makeTab(t.incognito, open = false)
+                n.url = if (uri == "about:blank") "" else uri
+                insert(n, true)
+                return GeckoResult.fromValue(n.session)
+            }
+        }
+        s.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) { t.progress = 5 }
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                t.progress = 100
+                if (!t.incognito && !t.isBlank) store.updateHistoryTitle(t.url, t.title)
+            }
+            override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
+            override fun onSecurityChange(session: GeckoSession, info: GeckoSession.ProgressDelegate.SecurityInformation) { t.secure = info.isSecure }
+            override fun onSessionStateChange(session: GeckoSession, state: GeckoSession.SessionState) { t.state = state }
+        }
+        s.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onVisited(session: GeckoSession, url: String, lastVisitedURL: String?, flags: Int): GeckoResult<Boolean>? {
+                if (t.incognito || flags and GeckoSession.HistoryDelegate.VISIT_TOP_LEVEL == 0) return GeckoResult.fromValue(false)
+                if (flags and (GeckoSession.HistoryDelegate.VISIT_REDIRECT_SOURCE or GeckoSession.HistoryDelegate.VISIT_REDIRECT_SOURCE_PERMANENT or GeckoSession.HistoryDelegate.VISIT_UNRECOVERABLE_ERROR) != 0) return GeckoResult.fromValue(false)
+                store.addHistory(t.title, url)
+                return GeckoResult.fromValue(true)
+            }
+        }
+        s.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                t.title = title.orEmpty()
+                if (!t.incognito && !t.isBlank) store.updateHistoryTitle(t.url, t.title)
+            }
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) { if (tab === t) fullscreen = fullScreen }
+            override fun onCloseRequest(session: GeckoSession) { closeTab(t); if (tabs.isEmpty()) newTab() }
+            override fun onContextMenu(session: GeckoSession, screenX: Int, screenY: Int, element: GeckoSession.ContentDelegate.ContextElement) {
+                val link = element.linkUri?.takeIf { it.isNotBlank() }
+                val src = element.srcUri?.takeIf { it.isNotBlank() }
+                val image = if (element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE) src else null
+                val media = if (element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO || element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_AUDIO) src else null
+                if (link == null && image == null && media == null) return
+                longPress = LongPress(link, image, media, element.linkText ?: element.title, t)
+            }
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) = handleDownload(t, response)
+            override fun onCrash(session: GeckoSession) { t.crashed = true; if (tab === t) fullscreen = false }
+            override fun onKill(session: GeckoSession) { t.crashed = true }
+        }
+        s.promptDelegate = prompts.delegate(t)
+        s.permissionDelegate = prompts.permissions(t)
+    }
+
+    // ───────────── 下载接管 ─────────────
+
+    private fun header(h: Map<String, String>?, name: String) = h?.entries?.firstOrNull { it.key.equals(name, true) }?.value
+
+    private fun handleDownload(t: Tab, r: WebResponse) {
+        val url = r.uri
+        val cd = header(r.headers, "Content-Disposition")
+        val mime = header(r.headers, "Content-Type")?.substringBefore(';')?.trim()
+        val name = fileNameFrom(cd, url, mime)
+        // 火狐扩展安装包：交给 GeckoView 安装，而不是当普通文件下载
+        if (mime == "application/x-xpinstall" || url.substringBefore('?').endsWith(".xpi", true)) {
+            runCatching { r.body?.close() }
+            confirmInstall(url, name)
+            return
+        }
+        if (url.startsWith("blob:") || url.startsWith("data:")) {
+            // 网页临时生成的文件：Gecko 已经把内容给我们了，直接存
+            val body = r.body ?: run { toast("这个文件没法保存"); return }
+            saveStream(body, name ?: "网页文件_${System.currentTimeMillis() / 1000}.${extFor(mime)}")
+            return
+        }
+        runCatching { r.body?.close() }
+        scope.launch {
+            val h = headersFor(url, t)
+            cb.onDownload(url, h, name)
+        }
+    }
+
+    /** 安装火狐扩展（来自 addons.mozilla.org 页面、链接或本地 file://） */
+    fun confirmInstall(url: String, name: String?) {
+        android.app.AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("安装火狐扩展？").setMessage((name ?: url.substringAfterLast('/')) + "\n\n只安装你信任的扩展。")
+            .setPositiveButton("安装") { _, _ -> installExtension(url) }
+            .setNegativeButton("取消", null).show()
+    }
+
+    fun installExtension(url: String, method: String = org.mozilla.geckoview.WebExtensionController.INSTALLATION_METHOD_MANAGER, done: ((Boolean) -> Unit)? = null) {
+        toast("正在安装扩展…")
+        runtime.webExtensionController.install(url, method).accept({ e ->
+            if (e != null) { hookExtension(e); toast("已安装：${e.metaData.name}") }
+            refreshExtensions(); done?.invoke(e != null)
+        }, { err ->
+            val msg = err?.message.orEmpty()
+            toast(when {
+                msg.contains("SIGN", true) || msg.contains("signature", true) -> "安装失败：扩展没有 Mozilla 签名"
+                msg.contains("CORRUPT", true) -> "安装失败：文件损坏或不是扩展"
+                msg.contains("INCOMPATIBLE", true) -> "安装失败：扩展不兼容安卓版"
+                msg.contains("NETWORK", true) -> "安装失败：下载不了扩展"
+                else -> "安装失败：$msg"
+            })
+            done?.invoke(false)
+        })
+    }
+
+    private fun extFor(mime: String?) = mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "bin"
+
+    private fun saveStream(body: InputStream, name: String) {
+        scope.launch {
+            val f = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(settings.downloadDir).apply { mkdirs() }
+                    var f = File(dir, name.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+                    var i = 1
+                    while (f.exists()) f = File(dir, "${name.substringBeforeLast('.')} (${i++}).${name.substringAfterLast('.', "bin")}")
+                    body.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+                    f
+                }.getOrNull()
+            }
+            toast(if (f != null) "已保存到 ${f.name}" else "保存失败")
+        }
+    }
+
+    // ───────────── 外部链接 ─────────────
 
     /** 打开 app 链接（weixin:// intent:// 等）。没有用户手势的自动跳转一律拦下。 */
-    private fun handleScheme(url: String, gesture: Boolean): Boolean {
+    internal fun handleScheme(url: String, gesture: Boolean): Boolean {
         val lower = url.lowercase()
         if (lower.startsWith("magnet:")) { cb.onDownload(url, emptyMap(), null); return true }
-        if (!gesture) return true
+        if (!gesture || !settings.openAppLinks) return true
         return try {
             val i = if (lower.startsWith("intent:")) Intent.parseUri(url, Intent.URI_INTENT_SCHEME).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE); component = null; selector = null
             } else Intent(Intent.ACTION_VIEW, Uri.parse(url))
             try { activity.startActivity(i) } catch (e: ActivityNotFoundException) {
                 val fb = i.getStringExtra("browser_fallback_url")
-                if (fb != null) tab?.let { load(it, fb) } else Toast.makeText(activity, "没有能打开这个链接的应用", Toast.LENGTH_SHORT).show()
+                if (fb != null) tab?.let { load(it, fb) } else toast("没有能打开这个链接的应用")
             }
             true
         } catch (e: Exception) { true }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun createWeb(t: Tab): WebView {
-        val w = WebView(activity)
-        w.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        w.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            builtInZoomControls = true
-            displayZoomControls = false
-            setSupportZoom(true)
-            setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            mediaPlaybackRequiresUserGesture = true
-            if (t.incognito) cacheMode = WebSettings.LOAD_NO_CACHE
-            if (t.desktop) userAgentString = EngineSettings.UA_DESKTOP
-        }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
-        w.addJavascriptInterface(Bridge(t), "YunsuoBridge")
-        w.webViewClient = Client(t)
-        w.webChromeClient = Chrome(t)
-        w.setDownloadListener { url, ua, cd, mime, _ -> onWebDownload(t, url, ua, cd, mime) }
-        w.setOnLongClickListener {
-            val r = w.hitTestResult
-            when (r.type) {
-                WebView.HitTestResult.SRC_ANCHOR_TYPE -> { longPress = LongPress(r.extra, null, t); true }
-                WebView.HitTestResult.IMAGE_TYPE -> { longPress = LongPress(null, r.extra, t); true }
-                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
-                    val img = r.extra
-                    longPress = LongPress(null, img, t)
-                    val msg = Handler(Looper.getMainLooper()) { m ->
-                        val link = m.data.getString("url")
-                        if (longPress?.image == img && link != null) longPress = LongPress(link, img, t)
-                        true
-                    }.obtainMessage()
-                    w.requestFocusNodeHref(msg)
-                    true
-                }
-                else -> false
-            }
-        }
-        return w
-    }
+    fun toast(s: String) = Toast.makeText(activity, s, Toast.LENGTH_SHORT).show()
 
-    private fun onWebDownload(t: Tab, url: String, ua: String?, cd: String?, mime: String?) {
-        when {
-            url.startsWith("blob:") -> Toast.makeText(activity, "这个文件是网页临时生成的（blob），暂时没法交给云梭", Toast.LENGTH_LONG).show()
-            url.startsWith("data:") -> saveDataUrl(url, mime)
-            else -> {
-                val h = LinkedHashMap<String, String>()
-                t.pageUrl.takeIf { it.startsWith("http") }?.let { h["Referer"] = it }
-                CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { h["Cookie"] = it }
-                ua?.takeIf { it.isNotBlank() }?.let { h["User-Agent"] = it }
-                val name = if (!cd.isNullOrBlank()) URLUtil.guessFileName(url, cd, mime) else null
-                cb.onDownload(url, h, name)
-            }
-        }
-    }
-
-    private fun saveDataUrl(url: String, mime: String?) = runCatching {
-        val meta = url.substringBefore(',')
-        val body = url.substringAfter(',')
-        val bytes = if (meta.endsWith(";base64")) Base64.decode(body, Base64.DEFAULT) else Uri.decode(body).toByteArray()
-        val m = mime ?: meta.removePrefix("data:").substringBefore(';')
-        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(m) ?: "bin"
-        val dir = File(settings.downloadDir).apply { mkdirs() }
-        val f = File(dir, "网页文件_${System.currentTimeMillis() / 1000}.$ext")
-        f.writeBytes(bytes)
-        Toast.makeText(activity, "已保存到 ${f.name}", Toast.LENGTH_SHORT).show()
-    }.onFailure { Toast.makeText(activity, "保存失败：${it.message}", Toast.LENGTH_SHORT).show() }
-
-    private fun pageHost(t: Tab) = runCatching { Uri.parse(t.pageUrl).host }.getOrNull()
-
-    private fun report(t: Tab, url: String, type: String) {
-        if (!url.startsWith("http")) return
-        val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return
-        if (NO_SNIFF.any { host == it || host.endsWith(".$it") }) return
-        val key = url.substringBefore('?')
-        val referer = t.pageUrl
-        val title = t.pageTitle
-        main.post {
-            val i = t.media.indexOfFirst { it.url.substringBefore('?') == key }
-            val s = Sniffed(url, type, referer, title)
-            if (i >= 0) t.media[i] = s else t.media.add(s)
-        }
-    }
-
-    private inner class Bridge(val t: Tab) {
-        @JavascriptInterface fun media(url: String, title: String?) {
-            if (!settings.sniffMedia) return
-            if (title != null) t.pageTitle = title
-            report(t, url, mediaType(url) ?: "视频")
-        }
-        @JavascriptInterface fun hidden(selector: String) {
-            main.post {
-                if (!pickMode) return@post
-                pickMode = false
-                val host = t.host ?: return@post
-                store.addHideRule(host, selector)
-                Toast.makeText(activity, "已隐藏，以后打开 $host 也会自动隐藏", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private inner class Client(val t: Tab) : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            val u = request.url.toString()
-            if (u.startsWith("http") || u.startsWith("about:") || u.startsWith("data:") || u.startsWith("blob:")) return false
-            return handleScheme(u, request.hasGesture())
-        }
-
-        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            if (url != t.pageUrl) { t.media.clear(); t.blocked = 0; t.popupsBlocked = 0 }
-            t.pageUrl = url; t.url = url
-            t.canBack = view.canGoBack(); t.canForward = view.canGoForward()
-        }
-
-        override fun onPageFinished(view: WebView, url: String) {
-            t.title = view.title.orEmpty(); t.pageTitle = t.title
-            t.canBack = view.canGoBack(); t.canForward = view.canGoForward()
-            if (!t.incognito) store.addHistory(t.title, url)
-            injectHideCss(view, t)
-            if (settings.sniffMedia) view.evaluateJavascript(SNIFF_JS, null)
-        }
-
-        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-            t.url = url; t.pageUrl = url
-            t.canBack = view.canGoBack(); t.canForward = view.canGoForward()
-        }
-
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-            val u = request.url
-            val s = settings
-            if (s.adBlock && !request.isForMainFrame && AdBlock.isBlocked(u.host) && !store.isWhitelisted(pageHost(t))) {
-                main.post { t.blocked++ }
-                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-            }
-            if (s.sniffMedia) mediaType(u.toString())?.let { report(t, u.toString(), it) }
-            return null
-        }
-    }
-
-    private fun injectHideCss(view: WebView, t: Tab) {
-        val host = t.host ?: return
-        val sels = store.hideRules.filterKeys { host == it || host.endsWith(".$it") }.values.flatten()
-        if (sels.isEmpty()) return
-        val css = JSONObject.quote(sels.joinToString(",") + "{display:none!important}")
-        view.evaluateJavascript("(function(){var s=document.createElement('style');s.textContent=$css;document.documentElement.appendChild(s)})()", null)
-    }
-
-    private inner class Chrome(val t: Tab) : WebChromeClient() {
-        override fun onProgressChanged(view: WebView, newProgress: Int) { t.progress = newProgress }
-        override fun onReceivedTitle(view: WebView, title: String?) { t.title = title.orEmpty(); t.pageTitle = t.title }
-
-        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            if (!isUserGesture && settings.blockPopups) { t.popupsBlocked++; return false }
-            val nt = Tab(nextId++, t.incognito)
-            val w = createWeb(nt); nt.web = w
-            tabs.add((tabs.indexOf(t) + 1).coerceAtMost(tabs.size), nt)
-            current = tabs.indexOf(nt)
-            (resultMsg.obj as WebView.WebViewTransport).webView = w
-            resultMsg.sendToTarget()
-            return true
-        }
-
-        override fun onCloseWindow(window: WebView) { tabs.firstOrNull { it.web === window }?.let { closeTab(it) } }
-
-        override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-            if (customView != null) { callback.onCustomViewHidden(); return }
-            customView = view; customCallback = callback
-        }
-        override fun onHideCustomView() { customView = null; customCallback = null }
-
-        override fun onShowFileChooser(webView: WebView, filePathCallback: ValueCallback<Array<Uri>>, fileChooserParams: FileChooserParams): Boolean =
-            cb.chooseFile(filePathCallback, fileChooserParams)
-
-        override fun onPermissionRequest(request: PermissionRequest) { request.deny() }
-        override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) { callback.invoke(origin, false, false) }
+    fun onPause() { tab?.session?.setActive(false) }
+    fun onResume() { tab?.session?.setActive(true) }
+    fun destroy() {
+        if (settings.clearOnExit) runCatching { runtime.storageController.clearData(org.mozilla.geckoview.StorageController.ClearFlags.ALL) }
+        closeAll(); scope.cancel()
+        if (Gecko.listener === this) Gecko.listener = null
     }
 
     companion object {
+        /** 从 Content-Disposition 取文件名（支持 filename*=UTF-8''…），没有就按链接猜 */
+        fun fileNameFrom(cd: String?, url: String, mime: String?): String? {
+            if (!cd.isNullOrBlank()) {
+                Regex("filename\\*\\s*=\\s*([^']*)'[^']*'([^;]+)", RegexOption.IGNORE_CASE).find(cd)?.let { m ->
+                    val cs = m.groupValues[1].ifBlank { "UTF-8" }
+                    return runCatching { java.net.URLDecoder.decode(m.groupValues[2].trim().trim('"'), cs) }.getOrNull()
+                }
+                Regex("filename\\s*=\\s*\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(cd)?.let { m ->
+                    val raw = m.groupValues[1].trim()
+                    // 有的服务器把 UTF-8 字节按 ISO-8859-1 塞进来
+                    val fixed = runCatching { String(raw.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8) }.getOrNull()
+                    return if (fixed != null && !fixed.contains('\uFFFD')) fixed else raw
+                }
+            }
+            if (url.startsWith("blob:") || url.startsWith("data:")) return null
+            return android.webkit.URLUtil.guessFileName(url, cd, mime).takeIf { it.isNotBlank() && it != "downloadfile.bin" }
+        }
+
         /** 不嗅探的站点（云梭不做 YouTube 下载） */
-        private val NO_SNIFF = setOf("youtube.com", "googlevideo.com", "ytimg.com", "youtube-nocookie.com")
+        val NO_SNIFF = setOf("youtube.com", "googlevideo.com", "ytimg.com", "youtube-nocookie.com")
 
         fun mediaType(url: String): String? {
             val path = url.substringBefore('#').substringBefore('?').lowercase()
@@ -379,22 +711,5 @@ class BrowserController(private val activity: Activity, val store: BrowserStore,
                 else -> null
             }
         }
-
-        private const val SNIFF_JS = """(function(){if(window.__ys)return;window.__ys=1;
-function scan(){try{document.querySelectorAll('video,audio,source').forEach(function(e){var s=e.currentSrc||e.src;if(s&&s.indexOf('http')==0&&e.__ysr!==s){e.__ysr=s;YunsuoBridge.media(s,document.title)}})}catch(x){}}
-scan();setInterval(scan,2500);document.addEventListener('play',scan,true);document.addEventListener('loadedmetadata',scan,true);})();"""
-
-        private const val PICK_JS = """(function(){
-function esc(s){return window.CSS&&CSS.escape?CSS.escape(s):s.replace(/([^a-zA-Z0-9_-])/g,'\\$1')}
-function sel(e){var p=[];while(e&&e.nodeType==1&&e!==document.body&&e!==document.documentElement&&p.length<5){var s=e.tagName.toLowerCase();
-if(e.id&&!/\d{3,}/.test(e.id)){p.unshift('#'+esc(e.id));break}
-var c=[].slice.call(e.classList).filter(function(x){return !/\d{3,}/.test(x)}).slice(0,2);if(c.length)s+='.'+c.map(esc).join('.');
-var par=e.parentElement;if(par){var sib=[].filter.call(par.children,function(x){return x.tagName==e.tagName});if(sib.length>1)s+=':nth-of-type('+(sib.indexOf(e)+1)+')'}
-p.unshift(s);e=e.parentElement}return p.join(' > ')}
-var box=document.createElement('div');box.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #7c5cff;background:rgba(124,92,255,.18);border-radius:6px;transition:all .08s';document.documentElement.appendChild(box);
-function mark(ev){var t=ev.target;if(!t||!t.getBoundingClientRect)return;var r=t.getBoundingClientRect();box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px'}
-function h(ev){ev.preventDefault();ev.stopPropagation();document.removeEventListener('click',h,true);document.removeEventListener('touchstart',mark,true);box.remove();
-var t=ev.target;var s=sel(t);t.style.setProperty('display','none','important');YunsuoBridge.hidden(s)}
-document.addEventListener('touchstart',mark,true);document.addEventListener('click',h,true)})();"""
     }
 }

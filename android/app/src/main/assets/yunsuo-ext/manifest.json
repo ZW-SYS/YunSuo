@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "云梭内置",
+  "version": "4.0.0",
+  "description": "云梭浏览器内置扩展：广告拦截、资源嗅探、元素隐藏、页面工具",
+  "browser_specific_settings": { "gecko": { "id": "yunsuo@cranecloud.com" } },
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start", "all_frames": false }
+  ],
+  "permissions": [
+    "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons",
+    "webRequest", "webRequestBlocking", "cookies", "tabs", "<all_urls>"
+  ]
+}

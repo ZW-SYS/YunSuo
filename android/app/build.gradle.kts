@@ -7,13 +7,13 @@ plugins {
 val ks = Properties().apply { rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
 android {
     namespace = "com.cranecloud.yunsuo"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.cranecloud.yunsuo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         // BT 原生库只打 64 位 ARM，控制体积
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -41,6 +41,8 @@ android {
         // 原生库压缩存放（BT 库 15MB → 约 6MB），安装时解压
         jniLibs { useLegacyPackaging = true }
     }
+    // GeckoView 的 omni.ja 本身就是压缩包，原样存放
+    androidResources { noCompress += listOf("ja") }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }
 dependencies {
@@ -60,4 +62,21 @@ dependencies {
     // 下完自动解压 7z（zip 用系统自带）
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("org.tukaani:xz:1.12")
+    // 浏览器内核：GeckoView（只打 arm64）
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:162.0.20261214154921")
+    // 扫描二维码
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
+    implementation("com.google.zxing:core:3.5.3")
+}
+
+// GeckoView 162 声明了 androidx.core 1.19 / Kotlin 2.4 等更新的依赖（需要 AGP 9.1 + compileSdk 37）。
+// 实测它的字节码只用到 core 1.17 已有的 API、且不引用 Kotlin 标准库，所以把这些依赖钉在现有版本。
+configurations.all {
+    resolutionStrategy.eachDependency {
+        when {
+            requested.group == "androidx.core" && requested.name in setOf("core", "core-ktx") -> useVersion("1.17.0")
+            requested.group == "androidx.lifecycle" -> useVersion("2.9.4")
+            requested.group == "org.jetbrains.kotlin" && requested.name.startsWith("kotlin-stdlib") -> useVersion("2.2.21")
+        }
+    }
 }

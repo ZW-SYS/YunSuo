@@ -63,12 +63,14 @@ enum class Category(val label: String, val icon: ImageVector, val color: Color) 
     ARCHIVE("压缩包", Icons.Rounded.FolderZip, Color(0xFF8B5CF6)),
     APP("应用", Icons.Rounded.Android, Color(0xFF22C55E)),
     BT("BT", Icons.Rounded.Hub, Color(0xFF06B6D4)),
+    TORRENT("种子", Icons.Rounded.Grain, Color(0xFF0EA5E9)),
+    SUBTITLE("字幕", Icons.Rounded.Subtitles, Color(0xFFEAB308)),
     OTHER("其他", Icons.Rounded.InsertDriveFile, Color(0xFF64748B)),
 }
 
 fun TaskView.category(): Category = if (kind == TaskKind.TORRENT) Category.BT else when (fileKind(fileName).label) {
     "视频" -> Category.VIDEO; "音乐" -> Category.MUSIC; "图片" -> Category.IMAGE; "文档" -> Category.DOC
-    "压缩包" -> Category.ARCHIVE; "应用" -> Category.APP; else -> Category.OTHER
+    "压缩包" -> Category.ARCHIVE; "应用" -> Category.APP; "种子" -> Category.TORRENT; "字幕" -> Category.SUBTITLE; else -> Category.OTHER
 }
 
 fun TaskView.file() = File(dir, fileName)
@@ -77,60 +79,6 @@ fun TaskView.file() = File(dir, fileName)
 fun downloadedFiles(views: List<TaskView>) = views.filter { it.status == TaskStatus.COMPLETED && it.file().exists() }
 
 private enum class Sort(val label: String) { TIME("最近下载"), SIZE("大小"), NAME("名称") }
-
-// ─────────────── 左侧抽屉 ───────────────
-
-@Composable
-fun HomeDrawer(views: List<TaskView>, onCategory: (Category) -> Unit, onBrowser: () -> Unit, onBatch: () -> Unit, onGrabber: () -> Unit, onSettings: () -> Unit) {
-    val files = remember(views) { downloadedFiles(views) }
-    val scheme = MaterialTheme.colorScheme
-    ModalDrawerSheet(drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)) {
-        LazyColumn(contentPadding = PaddingValues(12.dp)) {
-            item {
-                Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                        .background(Brush.linearGradient(listOf(scheme.primaryContainer, scheme.secondaryContainer))).padding(20.dp)
-                ) {
-                    Column {
-                        Text("云梭", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black, color = scheme.onPrimaryContainer)
-                        Spacer(Modifier.height(4.dp))
-                        Text("已下载 ${files.size} 个文件 · ${Fmt.size(files.sumOf { it.total.coerceAtLeast(0) })}", fontSize = 13.sp,
-                            color = scheme.onPrimaryContainer.copy(alpha = .75f))
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("文件分类", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, bottom = 6.dp))
-            }
-            items(Category.entries) { c ->
-                val list = if (c == Category.ALL) files else files.filter { it.category() == c }
-                if (c == Category.ALL || list.isNotEmpty() || c in setOf(Category.VIDEO, Category.MUSIC, Category.DOC, Category.APP)) NavigationDrawerItem(
-                    label = { Text(c.label) },
-                    icon = {
-                        Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.color.copy(alpha = .15f)), contentAlignment = Alignment.Center) {
-                            Icon(c.icon, null, tint = c.color, modifier = Modifier.size(18.dp))
-                        }
-                    },
-                    badge = {
-                        if (list.isNotEmpty()) Column(horizontalAlignment = Alignment.End) {
-                            Text("${list.size}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(Fmt.size(list.sumOf { it.total.coerceAtLeast(0) }), fontSize = 10.sp, color = scheme.onSurfaceVariant)
-                        }
-                    },
-                    selected = false, onClick = { onCategory(c) },
-                )
-            }
-            item {
-                HorizontalDivider(Modifier.padding(vertical = 10.dp, horizontal = 16.dp))
-                Text("工具", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, bottom = 6.dp))
-                NavigationDrawerItem(label = { Text("浏览器") }, icon = { Icon(Icons.Rounded.Language, null) }, selected = false, onClick = onBrowser,
-                    badge = { Text("嗅探 · 去广告", fontSize = 11.sp, color = scheme.primary) })
-                NavigationDrawerItem(label = { Text("批量下载") }, icon = { Icon(Icons.Rounded.DynamicFeed, null) }, selected = false, onClick = onBatch)
-                NavigationDrawerItem(label = { Text("网站抓取器") }, icon = { Icon(Icons.Rounded.TravelExplore, null) }, selected = false, onClick = onGrabber)
-                NavigationDrawerItem(label = { Text("设置") }, icon = { Icon(Icons.Rounded.Settings, null) }, selected = false, onClick = onSettings)
-            }
-        }
-    }
-}
 
 // ─────────────── 分类文件列表 ───────────────
 

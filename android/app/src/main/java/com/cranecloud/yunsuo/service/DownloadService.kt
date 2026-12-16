@@ -44,13 +44,17 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         nm = getSystemService(NotificationManager::class.java)
         goForeground(build(app.manager.views.value))
         acquireLocks()
         scope.launch {
+            var tick = 0
             while (true) {
+                if (tick++ % 5 == 0) runCatching { PowerGuard.check(this@DownloadService) }
                 val views = app.manager.views.value
-                val active = views.any { it.status.isActive || it.status == TaskStatus.QUEUED }
+                // 因电量低暂停时服务不退出，等充电后自动继续
+                val active = views.any { it.status.isActive || it.status == TaskStatus.QUEUED } || PowerGuard.pausedIds.isNotEmpty()
                 if (!active) { if (++idleTicks >= 3) { stopSelfClean(); return@launch } } else idleTicks = 0
                 nm.notify(NOTIF_ID, build(views))
                 delay(1000)
@@ -59,10 +63,13 @@ class DownloadService : Service() {
         scope.launch {
             app.manager.events.collect { e ->
                 when (e) {
-                    is EngineEvent.AllDone -> if (app.settings.value.exitWhenAllDone) {
-                        app.manager.env.log("app", "全部完成，按设置退出")
-                        stopSelfClean()
-                        android.os.Process.killProcess(android.os.Process.myPid())
+                    is EngineEvent.AllDone -> {
+                        if (app.settings.value.wifiOffWhenDone) runCatching { Alerts.wifiOff(this@DownloadService) }
+                        if (app.settings.value.exitWhenAllDone) {
+                            app.manager.env.log("app", "全部完成，按设置退出")
+                            stopSelfClean()
+                            android.os.Process.killProcess(android.os.Process.myPid())
+                        }
                     }
                     is EngineEvent.TrafficLimit -> notifyText("traffic", "已达今日流量上限", "今天已下载 ${Fmt.size(e.bytes)}，明天自动恢复")
                     else -> if (app.settings.value.notifyOnComplete) notifyEvent(e)
@@ -105,12 +112,16 @@ class DownloadService : Service() {
         }
     }
 
+    /** 设置里切换了唤醒锁 / Wi-Fi 锁：立即按新设置重新持有 */
+    fun refreshLocks() { releaseLocks(); acquireLocks() }
+
     private fun releaseLocks() {
         runCatching { wake?.release() }; runCatching { wifi?.release() }
         wake = null; wifi = null
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         scope.cancel()
         releaseLocks()
         super.onDestroy()
@@ -142,7 +153,9 @@ class DownloadService : Service() {
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(contentIntent(running.singleOrNull()?.id))
         if (running.isEmpty()) {
-            b.setContentTitle(if (queued > 0) "$queued 个任务排队中" else "云梭").setContentText("等待网络或空闲槽位…")
+            val bp = PowerGuard.pausedIds.size
+            if (bp > 0) b.setContentTitle("电量低，已暂停 $bp 个下载").setContentText("充上电或电量回升后自动继续")
+            else b.setContentTitle(if (queued > 0) "$queued 个任务排队中" else "云梭").setContentText("等待网络或空闲槽位…")
         } else {
             val title = if (running.size == 1) running[0].fileName else "${running.size} 个任务下载中"
             val eta = if (speed > 0 && total > 0) " · 剩余 ${Fmt.duration((total - done) / speed)}" else ""
@@ -190,7 +203,8 @@ class DownloadService : Service() {
             is EngineEvent.Failed -> Triple(e.id, "下载失败", "${e.fileName}：${e.reason}")
             else -> return
         }
-        val n = Notification.Builder(this, YunsuoApp.CH_DONE)
+        val s = app.settings.value
+        val n = Notification.Builder(this, if (s.notifyHeadsUp) YunsuoApp.CH_POPUP else YunsuoApp.CH_DONE)
             .setSmallIcon(R.drawable.ic_stat_shuttle)
             .setContentTitle(title).setContentText(text)
             .setColor(Color.parseColor(if (e is EngineEvent.Completed) "#10B981" else "#EF4444"))
@@ -198,9 +212,13 @@ class DownloadService : Service() {
             .setContentIntent(contentIntent(id))
             .build()
         nm.notify(id.hashCode(), n)
+        Alerts.play(this, s)
     }
 
-    companion object { const val NOTIF_ID = 1001 }
+    companion object {
+        const val NOTIF_ID = 1001
+        @Volatile var instance: DownloadService? = null
+    }
 }
 
 class ActionReceiver : BroadcastReceiver() {

@@ -61,8 +61,6 @@ import com.cranecloud.yunsuo.ui.Category
 import com.cranecloud.yunsuo.ui.FilesScreen
 import com.cranecloud.yunsuo.browser.BrowserCallbacks
 import com.cranecloud.yunsuo.browser.BrowserController
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
 import com.cranecloud.yunsuo.ui.extractUrls
@@ -73,7 +71,12 @@ import java.io.File
 sealed class Screen {
     data object Home : Screen()
     data class Detail(val id: String) : Screen()
-    data object Settings : Screen()
+    data class Settings(val query: String = "", val focusSearch: Boolean = false) : Screen()
+    /** 浏览器设置及其子页面：main / adrules / sites / extensions / offline / sniffer */
+    data class BrowserPage(val page: String) : Screen()
+    data object Faq : Screen()
+    data object Storage : Screen()
+    data object About : Screen()
     data object Batch : Screen()
     data object Grabber : Screen()
     data class Logs(val id: String) : Screen()
@@ -83,6 +86,10 @@ sealed class Screen {
 
 class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf<Screen>(Screen.Home)
+    /** 简单的返回栈 */
+    private val backStack = ArrayList<Screen>()
+    fun go(s: Screen) { if (s == screen) return; if (s == Screen.Home) backStack.clear() else backStack.add(screen); screen = s }
+    fun back() { screen = if (backStack.isEmpty()) Screen.Home else backStack.removeAt(backStack.lastIndex) }
     /** 待添加（来自分享 / 外部打开 / 剪贴板 / 其他 App 接管） */
     private var pending by mutableStateOf<PendingAdd?>(null)
     /** 智能下载：剪贴板里发现的新链接 */
@@ -92,11 +99,39 @@ class MainActivity : ComponentActivity() {
     private var browser: BrowserController? = null
     /** 浏览器下载时正好在刷新某个任务的链接：问一下要不要换上新地址 */
     private var refreshOffer by mutableStateOf<Pair<String, PendingAdd>?>(null)
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var fileCallback: ((Array<Uri>?) -> Unit)? = null
     private val fileLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
-        fileCallback = null
+        val d = r.data
+        val uris: Array<Uri>? = if (r.resultCode != RESULT_OK || d == null) null else {
+            val clip = d.clipData
+            if (clip != null && clip.itemCount > 0) Array(clip.itemCount) { clip.getItemAt(it).uri } else d.data?.let { arrayOf(it) }
+        }
+        fileCallback?.invoke(uris); fileCallback = null
     }
+    private var permCallback: ((Boolean) -> Unit)? = null
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        permCallback?.invoke(r.values.all { it }); permCallback = null
+    }
+    private var qrCallback: ((String?) -> Unit)? = null
+    private val qrLauncher = registerForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { r ->
+        qrCallback?.invoke(r.contents); qrCallback = null
+    }
+
+    /** 扫描二维码 */
+    fun scanQr(done: (String?) -> Unit) {
+        qrCallback = done
+        qrLauncher.launch(com.journeyapps.barcodescanner.ScanOptions().setPrompt("把二维码放进框里").setBeepEnabled(false).setOrientationLocked(false))
+    }
+
+    fun requestPerms(perms: Array<String>, done: (Boolean) -> Unit) {
+        val need = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (need.isEmpty()) { done(true); return }
+        permCallback?.invoke(false)
+        permCallback = done
+        permLauncher.launch(need.toTypedArray())
+    }
+
+    fun hasBrowser() = browser != null
 
     fun browser(): BrowserController = browser ?: BrowserController(this, app.browserStore, object : BrowserCallbacks {
         override fun onDownload(url: String, headers: Map<String, String>, fileName: String?) {
@@ -104,12 +139,27 @@ class MainActivity : ComponentActivity() {
             val rid = browser?.refreshTaskId
             if (rid != null && !url.startsWith("magnet:")) refreshOffer = rid to p else pending = p
         }
-        override fun chooseFile(cb: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
-            fileCallback?.onReceiveValue(null)
-            fileCallback = cb
-            return runCatching { fileLauncher.launch(params.createIntent()); true }.getOrElse { fileCallback = null; false }
+        override fun chooseFile(mimeTypes: Array<String>, multiple: Boolean, done: (Array<Uri>?) -> Unit) {
+            fileCallback?.invoke(null)
+            fileCallback = done
+            val types = mimeTypes.map { it.trim() }.filter { it.contains('/') }.ifEmpty { listOf("*/*") }
+            val i = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(if (types.size == 1) types[0] else "*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+            if (types.size > 1) i.putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+            runCatching { fileLauncher.launch(Intent.createChooser(i, "选择文件")) }.onFailure { fileCallback = null; done(null) }
         }
+        override fun requestAndroidPermissions(perms: Array<String>, done: (Boolean) -> Unit) = requestPerms(perms, done)
     }).also { browser = it }
+
+    /** 退出云梭：暂停全部下载、停服务、结束进程 */
+    fun exitApp() {
+        browser?.let { if (app.settings.value.restoreTabs) it.saveTabs(); it.destroy() }
+        browser = null
+        app.manager.pauseAll()
+        stopService(Intent(this, com.cranecloud.yunsuo.service.DownloadService::class.java))
+        finishAndRemoveTask()
+        android.os.Handler(mainLooper).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 800)
+    }
 
     /** 详情页「在浏览器里刷新链接」 */
     fun openBrowserForRefresh(taskId: String) {
@@ -118,12 +168,25 @@ class MainActivity : ComponentActivity() {
         b.refreshTaskId = taskId
         val page = t.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: t.url
         b.newTab(page)
-        screen = Screen.Browser
+        go(Screen.Browser)
     }
 
     override fun onDestroy() {
         browser?.destroy(); browser = null
         super.onDestroy()
+    }
+
+    override fun onResume() { super.onResume(); app.foreground = true }
+    override fun onPause() { super.onPause(); app.foreground = false }
+    override fun onStop() {
+        super.onStop()
+        // 进程可能被系统回收：随时保存标签
+        if (app.settings.value.restoreTabs) browser?.saveTabs()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (com.cranecloud.yunsuo.browser.Gecko.ready) runCatching { app.gecko.configurationChanged(newConfig) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -162,14 +225,18 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(i: Intent?) {
         i ?: return
-        i.getStringExtra(EXTRA_TASK)?.let { screen = Screen.Detail(it); return }
-        if (i.getBooleanExtra(EXTRA_CLIPBOARD, false)) { wantClipboard = true; screen = Screen.Home; return }
+        i.getStringExtra(EXTRA_TASK)?.let { go(Screen.Detail(it)); return }
+        if (i.getBooleanExtra(EXTRA_CLIPBOARD, false)) { wantClipboard = true; go(Screen.Home); return }
+        if (i.action == ACTION_OPEN_URL) {
+            i.getStringExtra("url")?.let { u -> browser().newTab(u); go(Screen.Browser) }
+            return
+        }
         val data = i.data
         // 种子文件（content:// 或 file://）
         if (i.action == Intent.ACTION_VIEW && data != null && data.scheme in setOf("content", "file")) {
             val mime = i.type ?: contentResolver.getType(data) ?: ""
             if (mime.contains("bittorrent") || data.toString().endsWith(".torrent", true)) {
-                copyToCache(data, "open.torrent")?.let { pending = PendingAdd(torrentFile = it.absolutePath); screen = Screen.Home }
+                copyToCache(data, "open.torrent")?.let { pending = PendingAdd(torrentFile = it.absolutePath); go(Screen.Home) }
                 return
             }
         }
@@ -214,7 +281,7 @@ class MainActivity : ComponentActivity() {
             fileName = extra("extra_filename", "filename", "title", "name") ?: ys?.getQueryParameter("name"),
             mediaKey = extra("m3u8_key_base64", "extra_m3u8_key", "key"),
         )
-        screen = Screen.Home
+        if (screen != Screen.Browser) go(Screen.Home)
     }
 
     private fun copyToCache(uri: Uri, name: String): File? = runCatching {
@@ -233,9 +300,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Root() {
-        BackHandler(enabled = screen != Screen.Home && screen != Screen.Browser) {
-            screen = (screen as? Screen.Logs)?.let { Screen.Detail(it.id) } ?: Screen.Home
-        }
+        BackHandler(enabled = screen != Screen.Home && screen != Screen.Browser) { back() }
         Box(Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = screen,
@@ -247,22 +312,29 @@ class MainActivity : ComponentActivity() {
             ) { sc ->
                 when (sc) {
                     Screen.Home -> HomeScreen(
-                        onOpen = { screen = Screen.Detail(it) },
-                        onSettings = { screen = Screen.Settings },
+                        onOpen = { go(Screen.Detail(it)) },
                         onAdd = { p -> pending = p },
-                        onBatch = { screen = Screen.Batch },
-                        onGrabber = { screen = Screen.Grabber },
-                        onFiles = { screen = Screen.Files(it) },
-                        onBrowser = { browser(); screen = Screen.Browser },
+                        onFiles = { go(Screen.Files(it)) },
+                        onNav = { go(it) },
+                        onBrowser = { browser(); go(Screen.Browser) },
+                        onTabs = { browser().showTabs = true; go(Screen.Browser) },
+                        onExit = { exitApp() },
+                        onScanQr = { scanQr { r -> r?.let { t -> pending = PendingAdd(urls = extractUrls(t).ifEmpty { listOf(t) }) } } },
                     )
-                    Screen.Browser -> BrowserScreen(browser(), onExit = { screen = Screen.Home }, onDownload = { p -> pending = p })
-                    is Screen.Files -> FilesScreen(sc.category, onBack = { screen = Screen.Home }, onDetail = { screen = Screen.Detail(it) })
-                    is Screen.Detail -> DetailScreen(sc.id, onBack = { screen = Screen.Home }, onLogs = { screen = Screen.Logs(sc.id) },
+                    Screen.Browser -> BrowserScreen(browser(), onExit = { go(Screen.Home) }, onDownload = { p -> pending = p }, onNav = { go(it) },
+                        onScanQr = { done -> scanQr(done) })
+                    is Screen.Files -> FilesScreen(sc.category, onBack = { back() }, onDetail = { go(Screen.Detail(it)) })
+                    is Screen.Detail -> DetailScreen(sc.id, onBack = { back() }, onLogs = { go(Screen.Logs(sc.id)) },
                         onRefreshInBrowser = { openBrowserForRefresh(sc.id) })
-                    is Screen.Logs -> LogScreen(sc.id, onBack = { screen = Screen.Detail(sc.id) })
-                    Screen.Settings -> SettingsScreen(onBack = { screen = Screen.Home })
-                    Screen.Batch -> BatchScreen(onBack = { screen = Screen.Home })
-                    Screen.Grabber -> GrabberScreen(onBack = { screen = Screen.Home })
+                    is Screen.Logs -> LogScreen(sc.id, onBack = { back() })
+                    is Screen.Settings -> SettingsScreen(onBack = { back() }, initialQuery = sc.query, focusSearch = sc.focusSearch, onNav = { go(it) })
+                    Screen.Batch -> BatchScreen(onBack = { back() })
+                    Screen.Grabber -> GrabberScreen(onBack = { back() })
+                    is Screen.BrowserPage -> com.cranecloud.yunsuo.ui.BrowserSettingsScreen(sc.page, onBack = { back() }, onNav = { go(it) },
+                        browser = { browser() }, onOpenInBrowser = { u -> browser().newTab(u); go(Screen.Browser) })
+                    Screen.Faq -> com.cranecloud.yunsuo.ui.FaqScreen(onBack = { back() })
+                    Screen.Storage -> com.cranecloud.yunsuo.ui.StorageScreen(onBack = { back() }, onNav = { go(it) })
+                    Screen.About -> com.cranecloud.yunsuo.ui.AboutScreen(onBack = { back() })
                 }
             }
             AnimatedVisibility(
@@ -284,7 +356,7 @@ class MainActivity : ComponentActivity() {
                         app.manager.refreshUrl(id, p.urls.first(), p.headers.ifEmpty { null })
                         app.manager.resume(listOf(id))
                         browser?.refreshTaskId = null; refreshOffer = null
-                        screen = Screen.Detail(id)
+                        go(Screen.Detail(id))
                     }) { Text("续传") }
                 },
                 dismissButton = { TextButton({ pending = p; refreshOffer = null }) { Text("当新任务下载") } },
@@ -316,5 +388,6 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_TASK = "task_id"
         const val EXTRA_CLIPBOARD = "from_clipboard"
         const val ACTION_DOWNLOAD = "com.cranecloud.yunsuo.DOWNLOAD"
+        const val ACTION_OPEN_URL = "com.cranecloud.yunsuo.OPEN_URL"
     }
 }

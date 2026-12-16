@@ -55,6 +55,10 @@ data class EngineSettings(
     val domainThreads: Map<String, Int> = emptyMap(),
     /** m3u8 下完把 TS 转成 MP4（需要平台提供 MediaMuxerHook）。 */
     val mediaToMp4: Boolean = true,
+    /** 顺序下载：按添加顺序一个接一个下（同时只下 1 个）。 */
+    val sequential: Boolean = false,
+    /** 优先下载：新加的任务排到队列最前面。 */
+    val newFirst: Boolean = false,
 ) {
     fun threadsFor(url: String): Int? {
         val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: return null

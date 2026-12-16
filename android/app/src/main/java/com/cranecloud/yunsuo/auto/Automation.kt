@@ -29,7 +29,7 @@ import java.util.zip.ZipInputStream
 
 /** 按类型分子文件夹。 */
 fun categoryFolder(name: String): String = when (val k = fileKind(name).label) {
-    "视频", "音乐", "图片", "文档", "压缩包", "镜像" -> k
+    "视频", "音乐", "图片", "文档", "压缩包", "镜像", "种子", "字幕" -> k
     "应用" -> "安装包"
     else -> "其他"
 }

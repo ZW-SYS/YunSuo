@@ -76,6 +76,8 @@ class TorrentRunner(
     private val env: EngineEnv,
     private val persist: (DownloadTask) -> Unit,
     private val onFinished: (Runner) -> Unit,
+    /** 顺序下载（按分块先后下，适合边下边播） */
+    private val sequential: () -> Boolean = { false },
 ) : Runner {
     @Volatile private var stopped = false
     @Volatile private var handle: TorrentHandle? = null
@@ -124,6 +126,8 @@ class TorrentRunner(
             sm.download(ti, dir, null, prio, null, torrent_flags_t())
             val h = sm.find(ti.infoHash()) ?: throw IllegalStateException("无法加入下载")
             handle = h
+            if (sequential()) runCatching { h.setFlags(org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD) }
+            if (task.speedLimit > 0) h.setDownloadLimit(task.speedLimit.toInt())
             h.resume()
             task.status = TaskStatus.DOWNLOADING
             task.error = null
@@ -190,5 +194,32 @@ class TorrentRunner(
         retries = task.retries, segments = emptyList(), speedHistory = history.toList(), speedLimit = task.speedLimit,
         mime = "application/x-bittorrent", checksumAlgo = null, checksumExpected = null, checksumActual = null,
         kind = TaskKind.TORRENT, extra = "BT · 做种 $seeds · 用户 $peers · ${task.torrentSelected?.size ?: task.torrentFiles.size}/${task.torrentFiles.size} 个文件",
+    )
+}
+
+/** 不能运行的任务（例如 BT 被禁用）：直接标记失败并结束。 */
+class FailRunner(
+    override val task: DownloadTask,
+    private val reason: String,
+    private val persist: (DownloadTask) -> Unit,
+    private val onFinished: (Runner) -> Unit,
+) : Runner {
+    override fun start() {
+        task.status = TaskStatus.FAILED; task.error = reason
+        persist(task)
+        Thread { onFinished(this) }.start()
+    }
+    override fun pause() {}
+    override fun setThreads(n: Int) {}
+    override fun setSpeedLimit(bps: Long) { task.speedLimit = bps }
+    override fun sample(dtMs: Long) {}
+    override fun snapshotSegments() {}
+    override fun view() = TaskView(
+        id = task.id, fileName = task.fileName, url = task.torrentSource ?: task.url, dir = task.dir, status = task.status,
+        total = task.totalSize, downloaded = task.downloaded, speed = 0, avgSpeed = 0, peakSpeed = task.peakSpeed,
+        connections = 0, threads = 0, allowedThreads = 0, resumable = true, error = task.error, createdAt = task.createdAt,
+        finishedAt = task.finishedAt, activeMillis = task.activeMillis, retries = task.retries, segments = emptyList(),
+        speedHistory = emptyList(), speedLimit = task.speedLimit, mime = null, checksumAlgo = null, checksumExpected = null,
+        checksumActual = null, kind = task.kind,
     )
 }
