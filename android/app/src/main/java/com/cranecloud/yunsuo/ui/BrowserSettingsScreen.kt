@@ -167,6 +167,8 @@ private fun MainPage(onNav: (Screen) -> Unit, browser: () -> BrowserController) 
                 Row2(Icons.Rounded.VisibilityOff, "无痕标签", "独立的隐私会话：不写历史，Cookie、缓存只在内存里，关掉全部无痕标签即清除；不保存网站图标、不记住网站权限")
                 Sw(Icons.Rounded.DoNotDisturbOn, "告诉网站不要出售或分享我的数据", "发送全球隐私控制信号（GPC）", s.gpc) { v -> set { it.copy(gpc = v) } }
                 Sw(Icons.Rounded.Https, "仅 HTTPS 模式", "自动升级到 HTTPS，不支持的网站会先提示", s.httpsOnly) { v -> set { it.copy(httpsOnly = v) } }
+                Sw(Icons.Rounded.LinkOff, "去除链接追踪参数", "打开链接时自动删掉 utm_*、fbclid、spm、share_* 等追踪参数（参考 DuckDuckGo / Brave）", s.stripParams) { v -> set { it.copy(stripParams = v) } }
+                Choice(Icons.Rounded.Dns, "加密 DNS（DoH）", listOf("关闭" to "off", "阿里" to "ali", "腾讯" to "tencent", "Cloudflare" to "cloudflare", "Google" to "google"), s.doh) { v -> set { it.copy(doh = v) } }
                 Sw(Icons.Rounded.DeleteForever, "退出浏览器时清除数据", "Cookie、缓存、网站数据全部清除", s.clearOnExit) { v -> set { it.copy(clearOnExit = v) } }
                 Row2(Icons.Rounded.CleaningServices, "清除浏览数据", null) { clear = true }
             }
@@ -177,6 +179,8 @@ private fun MainPage(onNav: (Screen) -> Unit, browser: () -> BrowserController) 
                 Choice(Icons.Rounded.CameraAlt, "摄像头", listOf("每次询问" to "ask", "阻止" to "block"), s.permCamera) { v -> set { it.copy(permCamera = v) } }
                 Choice(Icons.Rounded.Mic, "麦克风", listOf("每次询问" to "ask", "阻止" to "block"), s.permMic) { v -> set { it.copy(permMic = v) } }
                 Choice(Icons.Rounded.PlayCircle, "自动播放有声媒体", listOf("阻止" to "block", "允许" to "allow"), s.autoplay) { v -> set { it.copy(autoplay = v) } }
+                Sw(Icons.Rounded.Headphones, "后台播放", "切到别的 App 或锁屏时网页音视频继续播放（参考 FOSS Browser / Brave）", s.bgPlay) { v -> set { it.copy(bgPlay = v) } }
+                Sw(Icons.Rounded.PictureInPicture, "画中画", "全屏看视频时回到桌面，自动变成小窗继续播放", s.pip) { v -> set { it.copy(pip = v) } }
                 Row2(Icons.Rounded.NotificationsOff, "通知", "始终阻止（云梭不接收网页推送）")
             }
         }

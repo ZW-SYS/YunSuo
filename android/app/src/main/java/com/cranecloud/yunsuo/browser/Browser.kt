@@ -68,6 +68,10 @@ class Tab(val id: Long, val incognito: Boolean, var session: GeckoSession) {
     /** 恢复标签时先不加载，切过来再加载 */
     var lazyUrl: String? = null
     var state: GeckoSession.SessionState? = null
+    /** 网页翻译（Firefox 本地翻译引擎，参考 Fennec / IronFox）：识别出的网页语言、当前是否已翻译 */
+    var docLang: String? = null
+    var translated by mutableStateOf(false)
+    var translating by mutableStateOf(false)
     val host get() = runCatching { Uri.parse(url).host }.getOrNull()
     val isBlank get() = url.isBlank() || url == "about:blank"
 }
@@ -540,6 +544,15 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         Gecko.ext?.let { attachExt(t, it) }
         extensions.forEach { attachUserExt(t, it) }
         s.selectionActionDelegate = BasicSelectionActionDelegate(activity)
+        s.translationsSessionDelegate = object : org.mozilla.geckoview.TranslationsController.SessionTranslation.Delegate {
+            override fun onTranslationStateChange(session: GeckoSession, state: org.mozilla.geckoview.TranslationsController.SessionTranslation.TranslationState?) {
+                if (state == null) return
+                state.detectedLanguages?.docLangTag?.let { t.docLang = it }
+                t.translated = state.requestedTranslationPair != null
+                if (state.isEngineReady == true || state.error != null) t.translating = false
+                if (!state.error.isNullOrBlank() && tab === t) toast("翻译失败：${state.error}")
+            }
+        }
         s.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 val u = url.orEmpty()
@@ -735,6 +748,42 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
             true
         } catch (e: Exception) { true }
     }
+
+    /**
+     * 整页翻译成中文。用 Firefox 自带的本地翻译引擎（Bergamot），第一次会下载对应语言模型（每对约十几 MB），
+     * 之后离线可用，网页内容不上传。再点一次恢复原文。
+     */
+    fun translate(t: Tab) {
+        val st = t.session.sessionTranslation ?: run { toast("这个内核版本不支持网页翻译"); return }
+        if (t.translated) { st.restoreOriginalPage(); t.translated = false; return }
+        org.mozilla.geckoview.TranslationsController.RuntimeTranslation.listSupportedLanguages().accept({ sup ->
+            val to = sup?.toLanguages?.map { it.code }?.let { codes -> codes.firstOrNull { it.equals("zh-Hans", true) } ?: codes.firstOrNull { it.startsWith("zh", true) } }
+            if (to == null) { toast("翻译引擎暂不支持中文"); return@accept }
+            val from = t.docLang?.takeIf { d -> sup.fromLanguages.orEmpty().any { it.code.equals(d, true) } } ?: run {
+                if (t.docLang?.startsWith("zh", true) == true) { toast("这页已经是中文了"); return@accept }
+                "en"
+            }
+            if (from.startsWith("zh", true)) { toast("这页已经是中文了"); return@accept }
+            t.translating = true
+            toast("正在翻译（第一次要下载语言模型，稍等）…")
+            val opt = org.mozilla.geckoview.TranslationsController.SessionTranslation.TranslationOptions.Builder().downloadModel(true).build()
+            st.translate(from, to, opt).accept({ t.translating = false }, { e -> t.translating = false; toast("翻译失败：${e?.message ?: "模型下载不了，检查网络"}") })
+        }, { e -> toast("翻译不可用：${e?.message}") })
+    }
+
+    /**
+     * 一键清除（参考 DuckDuckGo「Fire」、Tor「新身份」）：关掉所有标签，清空 Cookie、缓存、网站数据、权限和历史。
+     */
+    fun fire(done: () -> Unit = {}) {
+        closeAll()
+        store.clearHistory()
+        runtime.storageController.clearData(org.mozilla.geckoview.StorageController.ClearFlags.ALL).accept({ toast("已全部清除"); done() }, { toast("部分数据没清掉"); done() })
+        Gecko.clearPrivateCookies()
+        newTab()
+    }
+
+    /** 当前标签是否全屏放视频（回桌面时进画中画用） */
+    val wantsPip get() = fullscreen && tab != null
 
     fun toast(s: String) = Toast.makeText(activity, s, Toast.LENGTH_SHORT).show()
 

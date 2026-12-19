@@ -113,6 +113,10 @@ class DownloadTask(
     var torrentFiles: List<TorrentFileInfo> = emptyList(),
     var torrentSelected: List<Int>? = null,
     var torrentInfoHash: String? = null,
+    /** 直播流录制：断线续录、手动停止才完成 */
+    var live: Boolean = false,
+    /** 直播 FLV 已写入的最后时间戳（续录时接上） */
+    var liveLastTs: Long = -1,
 ) {
     val tempFileName get() = "$fileName.yunsuo"
 }
@@ -149,6 +153,8 @@ data class ProbeResult(
     val etag: String?,
     val lastModified: String?,
     val httpVersion: String,
+    /** 看起来是直播流（FLV / TS，长度未知、不能分段） */
+    val live: Boolean = false,
 )
 
 /** 给界面用的不可变快照。 */
@@ -187,6 +193,7 @@ data class TaskView(
     val partsDone: Int = 0,
     /** 额外状态一行，例如「做种 3 · 用户 12」 */
     val extra: String? = null,
+    val live: Boolean = false,
 ) {
     val progress: Float get() = if (partsTotal > 0 && total <= 0) (partsDone.toFloat() / partsTotal).coerceIn(0f, 1f) else if (total > 0) (downloaded.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f
     val etaSeconds: Long get() = when {

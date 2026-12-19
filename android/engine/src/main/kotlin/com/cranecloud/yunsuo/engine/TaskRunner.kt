@@ -63,6 +63,8 @@ class TaskRunner(
     private var expiredHits = 0
     private val limiter = RateLimiter(task.speedLimit)
     private var workerSeq = 0
+    private var rebaser: FlvRebaser? = null
+    @Volatile private var liveGotData = false
 
     // 测速
     private var lastBytes = -1L
@@ -134,12 +136,14 @@ class TaskRunner(
             task.url = p.finalUrl
             task.totalSize = p.size
             task.resumable = p.resumable
+            task.live = p.live
+            task.liveLastTs = -1
             task.mime = p.mime
             task.etag = p.etag
             task.lastModified = p.lastModified
             if (!task.nameFixed) task.fileName = nameResolver(task, p.fileName)
             task.probed = true
-            env.log(task.id, "探测：${p.httpVersion} 大小 ${Fmt.size(p.size)} 可续传=${p.resumable} 类型=${p.mime} → ${p.finalUrl}")
+            env.log(task.id, "探测：${p.httpVersion} 大小 ${Fmt.size(p.size)} 可续传=${p.resumable} 直播=${p.live} 类型=${p.mime} → ${p.finalUrl}")
             task.segments = emptyList()
             task.downloaded = 0
             persist(task)
@@ -148,12 +152,18 @@ class TaskRunner(
         val dir = File(task.dir)
         if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建目录：${task.dir}")
         val temp = File(dir, task.tempFileName)
-        val fresh = task.segments.isEmpty() || !temp.exists() || !task.resumable
+        // 直播录制：断线 / 暂停后接着往文件末尾追加，不从头来
+        val fresh = task.segments.isEmpty() || !temp.exists() || (!task.resumable && !task.live)
         synchronized(lock) {
             segs.clear()
             if (fresh) {
                 task.downloaded = 0
                 buildSegments()
+            } else if (task.live) {
+                // 以文件实际长度为准（上次可能写到一半被杀）
+                val len = temp.length()
+                segs += Seg(0, Long.MAX_VALUE, len, len)
+                task.downloaded = len
             } else {
                 task.segments.forEach { segs += Seg(it.start, it.end, it.done, it.done) }
                 task.downloaded = segs.sumOf { it.done - it.start }
@@ -263,6 +273,11 @@ class TaskRunner(
                     val count = synchronized(lock) { task.retries++; ++consecutiveFailures }
                     if (e is HttpStatusException && (e.code == 403 || e.code == 410 || e.code == 404)) {
                         val hits = synchronized(lock) { ++expiredHits }
+                        if (task.live && hits >= 4) {
+                            env.log(task.id, "直播已结束或链接过期（HTTP ${e.code}），保存已录内容")
+                            if (synchronized(lock) { task.downloaded } > 0) { finalizeLive(); break }
+                            fail("直播链接已失效（HTTP ${e.code}），重新解析一个新链接再录"); break
+                        }
                         if (hits >= 6) { fail("链接可能已过期（HTTP ${e.code}），请刷新链接后继续"); break }
                     }
                     val limit = settings.maxRetries
@@ -280,7 +295,7 @@ class TaskRunner(
         seg.owner = false
         seg.pos = seg.done
         seg.call = null
-        if (!task.resumable && seg.done > 0) {
+        if (!task.resumable && !task.live && seg.done > 0) {
             // 不支持续传：只能从头再来
             task.downloaded -= seg.done; seg.done = 0; seg.pos = 0
         }
@@ -301,6 +316,8 @@ class TaskRunner(
         val (from, to) = synchronized(lock) { seg.done to seg.end }
         if (from >= to) return
         val rb = Http.request(task.url, task.headers, s)
+        val reb = if (task.live) (rebaser ?: FlvRebaser(task.liveLastTs).also { rebaser = it }).apply { newConnection() } else null
+        if (reb != null) env.log(task.id, if (from > 0) "直播续录：从 ${Fmt.size(from)} 处接着录" else "直播开始录制")
         if (task.resumable) {
             rb.header("Range", "bytes=$from-${to - 1}")
             task.etag?.let { if (!it.startsWith("W/")) rb.header("If-Range", it) }
@@ -345,6 +362,25 @@ class TaskRunner(
                     n += r
                     if (stopped || seg.removed) break
                 }
+                if (n > 0 && reb != null) {
+                    // 直播：FLV 去重复文件头、时间戳接续，然后顺序追加
+                    val out = reb.feed(buf, 0, n, synchronized(lock) { seg.done } == 0L)
+                    if (out.isNotEmpty()) {
+                        val off = synchronized(lock) { seg.pos }
+                        val bb = ByteBuffer.wrap(out)
+                        var p = off
+                        try { while (bb.hasRemaining()) p += ch.write(bb, p) }
+                        catch (e: IOException) { throw SecurityException("写入文件失败：${e.message}") }
+                        synchronized(lock) {
+                            seg.pos += out.size; seg.done += out.size; seg.window += n
+                            task.downloaded += out.size
+                            task.liveLastTs = reb.lastTs
+                            liveGotData = true
+                        }
+                    }
+                    if (eof) throw IOException("直播流断开，正在重连")
+                    continue
+                }
                 if (n > 0) {
                     val (allowedBytes, off) = synchronized(lock) {
                         val a = minOf(n.toLong(), seg.end - seg.pos).toInt()
@@ -368,6 +404,7 @@ class TaskRunner(
                     }
                     if (allowedBytes < n) break // 这块后半段被别的线程劈走了
                 }
+                if (eof && task.live) throw IOException("直播流断开，正在重连")
                 if (eof) {
                     synchronized(lock) {
                         if (seg.end == Long.MAX_VALUE) { seg.end = seg.done; task.totalSize = seg.done }
@@ -380,6 +417,20 @@ class TaskRunner(
     }
 
     // ───────────────────────── 收尾 ─────────────────────────
+
+    /** 直播：停止录制，把已录部分当作完整文件保存。 */
+    fun finalizeLive() {
+        if (synchronized(lock) { task.downloaded } <= 0L) { fail("还没录到内容"); return }
+        synchronized(lock) {
+            segs.filter { !it.removed }.forEach { it.end = it.done }
+            task.totalSize = task.downloaded
+        }
+        env.log(task.id, "停止录制：共 ${Fmt.size(task.downloaded)}")
+        stopped = true
+        cancelCalls()
+        // 正在准备 / 没有工作线程时自己收尾
+        if (synchronized(lock) { activeWorkers == 0 }) Thread { finish() }.start()
+    }
 
     private fun fail(reason: String) {
         if (failReason == null) failReason = reason
@@ -490,7 +541,7 @@ class TaskRunner(
             total = task.totalSize, downloaded = task.downloaded, speed = speed,
             avgSpeed = if (task.activeMillis > 0) task.downloaded * 1000 / task.activeMillis else 0,
             peakSpeed = task.peakSpeed, connections = live.count { it.owner }, threads = task.threads,
-            allowedThreads = allowed, resumable = task.resumable, error = task.error,
+            allowedThreads = allowed, resumable = task.resumable || task.live, error = task.error, live = task.live,
             createdAt = task.createdAt, finishedAt = task.finishedAt, activeMillis = task.activeMillis,
             retries = task.retries,
             segments = live.map { SegmentView(it.start, if (it.end == Long.MAX_VALUE) maxOf(it.done, 1) else it.end, it.done, it.owner, it.speed) },
@@ -502,7 +553,8 @@ class TaskRunner(
     // ───────────────────────── 工具 ─────────────────────────
 
     private fun retryDelay(attempt: Int): Long =
-        (settings.retryDelayMs * minOf(attempt, 5)).coerceIn(500, 15_000)
+        if (task.live) (500L * attempt).coerceIn(500, 3000) // 直播要尽快重连，少丢画面
+        else (settings.retryDelayMs * minOf(attempt, 5)).coerceIn(500, 15_000)
 
     private fun sleepQuietly(ms: Long) {
         val end = System.currentTimeMillis() + ms

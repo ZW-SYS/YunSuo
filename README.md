@@ -4,6 +4,8 @@
 
 云梭是一个原生安卓多线程下载器，用 Kotlin + Jetpack Compose（Material 3 / Material You）写成。目标是做到 1DM 的速度和功能，再往前走一步：**免费 32 线程，没有广告，界面清爽**。
 
+> v0.4.2：抖音等直播直链可以下了（放开 http 明文 + 「直播录制」断线自动续录、FLV 时间戳接续、停止并保存）；BT 详情「可续传」修正、BT 最大连接数可调；浏览器新增本地翻译成中文、一键清除、去链接追踪参数、加密 DNS、画中画、后台播放开关（参考众多开源浏览器，见「致谢」）。未经实机测试。
+>
 > v0.4.1：修复火狐扩展装不上（云梭自己下载 .xpi、安装前列出权限、失败说清原因）和部分视频站第二次嗅探不到；新增「不记录浏览历史」、追踪器拦截（Obscura 列表）、防指纹、网页截图、分享面板「云梭浏览器」入口、浏览器常驻「下载」按钮。APK 在 [Releases](https://github.com/ZW-SYS/YunSuo/releases) 下载（约 100 MB，仅 arm64）。v0.4.1 未经实机测试。
 
 ## 为什么快
@@ -79,17 +81,46 @@
 - 当前版本支持范围：Android 8+ / arm64。
 
 ### 已知限制与后续优化
-- BT 连接数较高时对手机 CPU、发热和 Socket 资源压力较大，后续将增加最大连接数限制；
-- BT 任务详情中的“可续传”字段将针对 BT 场景单独显示与保存分片状态；
+- ~~BT 连接数较高时对手机 CPU、发热和 Socket 资源压力较大，后续将增加最大连接数限制~~（v0.4.2 已加，默认 200，可选 50～400）；
+- ~~BT 任务详情中的“可续传”字段将针对 BT 场景单独显示与保存分片状态~~（v0.4.2 已修）；
 - 后续计划继续优化冷启动节点发现提示、README 截图与 Release APK 分发。
 
 ## 路线图
 - ~~P2~~：v0.2.0 已完成大部分（BT 优先级 / 做种、Google Drive / MEGA 待做）
 - ~~P3~~：v0.3.0 已完成浏览器、嗅探、广告拦截、元素隐藏
 - ~~v0.4~~：GeckoView 内核、界面重做、1DM 式菜单与抽屉、火狐扩展（v0.4.1 修复安装）
-- **v0.5**：油猴脚本、翻译、密码管理；之后：悬浮播放器、DoH
+- ~~v0.4.2~~：直播录制（断线续录）、BT 连接数、网页翻译、一键清除、去追踪参数、DoH、画中画
+- **v0.5**：油猴脚本、密码管理、容器标签、安全级别；之后：悬浮播放器
 
 不支持 YouTube 下载。
+
+## 致谢：开源浏览器
+
+云梭浏览器的不少功能参考了下面这些开源项目，感谢原作者：
+
+| 项目 | 作者 | 许可证 | 云梭借鉴了什么 |
+|---|---|---|---|
+| [Fennec F-Droid](https://gitlab.com/relan/fennecbuild) | relan | MPL-2.0 / AGPL-3.0 | 本地网页翻译、火狐扩展 |
+| [IronFox](https://gitlab.com/ironfox-oss/IronFox) | ironfox-oss | MPL-2.0 / AGPL-3.0 | 本地翻译、DoH、隐私加固思路 |
+| [Mull](https://gitlab.com/divested-mobile/mull-fenix)（已停更） | Divested Computing | AGPL-3.0 | 防指纹思路 |
+| [Cromite](https://github.com/uazo/cromite) | uazo | GPL-3.0 | 自定义广告规则、用户脚本（规划中） |
+| [Bromite](https://github.com/bromite/bromite)（已停更） | csagan5 | GPL-3.0 | DoH、自定义拦截订阅 |
+| [Privacy Browser](https://gitweb.stoutner.com/?p=PrivacyBrowserAndroid.git) | Soren Stoutner | GPL-3.0 | 站点设置、查看源码 |
+| [FOSS Browser](https://codeberg.org/Gaukler_Faun/FOSS_Browser) | Gaukler Faun | GPL-3.0 | 后台播放、画中画、按站点配置 |
+| [Lightning Browser](https://github.com/anthonycr/Lightning-Browser) | Anthony Restaino | MPL-2.0 | 阅读模式、多搜索引擎 |
+| [Fulguris](https://github.com/Slion/Fulguris) | Stéphane Lenclud (Slion) | MPL-2.0 | 标签会话（规划中） |
+| [Jelly](https://github.com/LineageOS/android_packages_apps_Jelly) | LineageOS | Apache-2.0 | 添加到桌面、桌面版切换 |
+| [Tor Browser](https://gitlab.torproject.org/tpo/applications/tor-browser) | Tor Project | MPL-2.0 | 一键「新身份」、安全级别（规划中） |
+| [DuckDuckGo](https://github.com/duckduckgo/Android) | DuckDuckGo | Apache-2.0 | 一键清除（Fire）、去追踪参数 |
+| [Brave](https://github.com/brave/brave-browser) | Brave Software | MPL-2.0 | 去追踪参数、后台播放 |
+| [Firefox Focus](https://github.com/mozilla-mobile/focus-android) | Mozilla | MPL-2.0 | 退出清除数据 |
+| [Iceraven](https://github.com/fork-maintainers/iceraven-browser) | fork-maintainers | MPL-2.0 | 扩展目录 |
+| [SmartCookieWeb Preview](https://github.com/CookieJarApps/SmartCookieWeb-Preview) | CookieJarApps | MPL-2.0 | GeckoView 浏览器壳参考 |
+| [Native Alpha](https://github.com/cylonid/NativeAlphaForAndroid) | cylonid | GPL-3.0 | 网页 App（规划中） |
+| [Reference Browser](https://github.com/mozilla-mobile/reference-browser) | Mozilla | MPL-2.0 | GeckoView 用法参考 |
+| [Obscura](https://github.com/h4ckf0r0day/obscura) | h4ckf0r0day | Apache-2.0 | 追踪器域名列表 |
+
+云梭只借鉴功能设计和公开的 GeckoView 接口用法，没有复制以上项目的源代码。
 
 ## 构建
 需要 JDK 17 和 Android SDK（compileSdk 37，GeckoView 要求）。GeckoView 从 Mozilla 的 Maven 仓库下载。

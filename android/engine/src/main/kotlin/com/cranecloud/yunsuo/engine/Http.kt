@@ -116,6 +116,7 @@ object Http {
                 finalUrl = finalUrl, size = size, resumable = resumable && size > 0, fileName = name, mime = mime,
                 etag = r.header("ETag"), lastModified = r.header("Last-Modified"),
                 httpVersion = r.protocol.toString(),
+                live = Live.looks(finalUrl, mime, size, resumable && size > 0),
             )
         }
     }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -242,9 +243,15 @@ private fun InfoCard(v: TaskView, bits: Boolean) {
         InfoRow("平均速度", if (v.avgSpeed > 0) Fmt.speed(v.avgSpeed, bits) else "--")
         InfoRow("峰值速度", if (v.peakSpeed > 0) Fmt.speed(v.peakSpeed, bits) else "--")
         InfoRow("下载用时", Fmt.duration(v.activeMillis / 1000))
-        InfoRow("可续传", if (v.resumable) "是" else "否")
+        InfoRow("可续传", when {
+            v.kind == TaskKind.TORRENT -> "是（按分片校验续传）"
+            v.kind == TaskKind.MEDIA -> "是（按分片续传）"
+            v.live -> "是（直播断线自动续录）"
+            v.resumable -> "是"
+            else -> "否"
+        })
         InfoRow("重试次数", "${v.retries}")
-        InfoRow("类型", when (v.kind) { TaskKind.MEDIA -> "流媒体（${v.extra?.substringBefore(" ·") ?: "M3U8"}）"; TaskKind.TORRENT -> "BT"; else -> v.mime ?: fileKind(v.fileName).label })
+        InfoRow("类型", when (v.kind) { TaskKind.MEDIA -> "流媒体（${v.extra?.substringBefore(" ·") ?: "M3U8"}）"; TaskKind.TORRENT -> "BT"; else -> if (v.live) "直播录制（${v.mime ?: "FLV"}）" else v.mime ?: fileKind(v.fileName).label })
         InfoRow("创建", df.format(Date(v.createdAt)))
         if (v.finishedAt > 0) InfoRow("完成", df.format(Date(v.finishedAt)))
         InfoRow("位置", v.dir)
@@ -322,6 +329,17 @@ private fun BottomActions(v: TaskView, file: File) {
     val m = ctx.app.manager
     Surface(color = MaterialTheme.colorScheme.background) {
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (v.live && v.status != TaskStatus.COMPLETED) {
+                // 直播录制：暂停 / 继续录 + 停止并保存
+                val running = v.status == TaskStatus.DOWNLOADING || v.status == TaskStatus.CONNECTING || v.status == TaskStatus.QUEUED
+                FilledTonalButton({ if (running) m.pause(listOf(v.id)) else m.resume(listOf(v.id)) }, Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) {
+                    Icon(if (running) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text(if (running) "暂停录制" else "继续录制")
+                }
+                Button({ m.finishLive(v.id) }, Modifier.weight(1.4f).height(52.dp), shape = RoundedCornerShape(16.dp), enabled = v.downloaded > 0) {
+                    Icon(Icons.Rounded.SaveAlt, null); Spacer(Modifier.width(6.dp)); Text("停止并保存")
+                }
+                return@Row
+            }
             when (v.status) {
                 TaskStatus.COMPLETED -> {
                     FilledTonalButton({ shareFile(ctx, file) }, Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) {

@@ -80,7 +80,7 @@ class DownloadManager(
             status = if (req.startNow) TaskStatus.QUEUED else TaskStatus.PAUSED,
         )
         if (p != null) {
-            t.totalSize = p.size; t.resumable = p.resumable; t.mime = p.mime
+            t.totalSize = p.size; t.resumable = p.resumable; t.mime = p.mime; t.live = p.live
             t.etag = p.etag; t.lastModified = p.lastModified; t.probed = true
         }
         if (req.totalSize > 0) t.totalSize = req.totalSize
@@ -144,6 +144,28 @@ class DownloadManager(
         t.error = null
         if (t.status == TaskStatus.FAILED) t.status = TaskStatus.PAUSED
         store.save(t)
+    }
+
+    /** 直播录制：停止并把已录的内容存成文件。没在跑（已暂停 / 出错）就直接收尾。 */
+    fun finishLive(id: String) {
+        val r = synchronized(this) { runners[id] }
+        if (r is TaskRunner) { r.finalizeLive(); return }
+        val t = synchronized(this) { tasks[id] } ?: return
+        if (!t.live || t.status == TaskStatus.COMPLETED) return
+        exec.execute {
+            val temp = File(t.dir, t.tempFileName)
+            if (!temp.exists() || temp.length() == 0L) { t.status = TaskStatus.FAILED; t.error = "还没录到内容"; store.save(t); publish(); return@execute }
+            var name = t.fileName
+            synchronized(this) { if (File(t.dir, name).exists()) name = uniqueName(t, name) }
+            val target = File(t.dir, name)
+            if (!temp.renameTo(target)) runCatching { temp.copyTo(target, true); temp.delete() }
+            t.fileName = name
+            t.totalSize = target.length(); t.downloaded = t.totalSize
+            t.status = TaskStatus.COMPLETED; t.finishedAt = System.currentTimeMillis(); t.error = null; t.segments = emptyList()
+            store.save(t)
+            _events.tryEmit(EngineEvent.Completed(t.id, t.fileName, target.absolutePath))
+            publish()
+        }
     }
 
     fun setThreads(id: String, n: Int) = mutate {
@@ -336,12 +358,13 @@ class DownloadManager(
         downloaded = t.downloaded, speed = 0,
         avgSpeed = if (t.activeMillis > 0) t.downloaded * 1000 / t.activeMillis else 0,
         peakSpeed = t.peakSpeed, connections = 0, threads = t.threads, allowedThreads = t.threads,
-        resumable = t.resumable, error = t.error, createdAt = t.createdAt, finishedAt = t.finishedAt,
+        // BT 按分片哈希续传、流媒体按分片续传，天然可续传
+        resumable = t.resumable || t.kind != TaskKind.HTTP || t.live, error = t.error, createdAt = t.createdAt, finishedAt = t.finishedAt,
         activeMillis = t.activeMillis, retries = t.retries,
         segments = t.segments.map { SegmentView(it.start, if (it.end == Long.MAX_VALUE) maxOf(it.done, 1) else it.end, it.done, false, 0) },
         speedHistory = emptyList(), speedLimit = t.speedLimit, mime = t.mime,
         checksumAlgo = t.checksumAlgo, checksumExpected = t.checksumExpected, checksumActual = t.checksumActual,
-        kind = t.kind,
+        kind = t.kind, live = t.live,
         partsTotal = if (t.kind == TaskKind.MEDIA) t.mediaDone.length else 0,
         partsDone = if (t.kind == TaskKind.MEDIA) t.mediaDone.count { it == '1' } else 0,
         extra = when (t.kind) {

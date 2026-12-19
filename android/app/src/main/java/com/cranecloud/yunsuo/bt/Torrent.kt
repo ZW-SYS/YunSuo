@@ -32,11 +32,21 @@ object TorrentEngine {
 
     fun init(ctx: Context) { dir = File(ctx.filesDir, "torrents").apply { mkdirs() } }
 
+    @Volatile var maxConnections = 200
+
+    /** 设置改了就即时套到正在跑的会话上。 */
+    @Synchronized
+    fun applyMaxConnections(n: Int) {
+        if (n == maxConnections) return
+        maxConnections = n
+        sm?.takeIf { it.isRunning }?.let { s -> runCatching { s.applySettings(SettingsPack().connectionsLimit(n)) } }
+    }
+
     @Synchronized
     fun session(): SessionManager {
         sm?.let { if (it.isRunning) return it }
         val pack = SettingsPack()
-            .connectionsLimit(400)
+            .connectionsLimit(maxConnections)
             .activeDownloads(8)
             .activeSeeds(2)
             .alertQueueSize(2000)

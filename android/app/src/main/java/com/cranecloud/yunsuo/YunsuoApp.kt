@@ -60,6 +60,7 @@ class YunsuoApp : Application() {
         val env = EngineEnv(settings.value.engine, allocator)
         env.muxer = AndroidMuxer()
         TorrentEngine.init(this)
+        TorrentEngine.maxConnections = settings.value.btMaxConnections
         manager = DownloadManager(TaskStore(File(filesDir, "tasks")), env, ::networkAllowed)
         manager.runnerFactory = RunnerFactory { t, e, persist, done ->
             when {
@@ -96,6 +97,7 @@ class YunsuoApp : Application() {
 
     fun applySettings() {
         manager.updateSettings(settings.value.engine)
+        TorrentEngine.applyMaxConnections(settings.value.btMaxConnections)
         Scheduler.apply(this)
         if (com.cranecloud.yunsuo.browser.Gecko.ready) com.cranecloud.yunsuo.browser.Gecko.applySettings(settings.value)
         DownloadService.instance?.refreshLocks()

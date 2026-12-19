@@ -152,6 +152,12 @@ fun HomeDrawer(views: List<TaskView>, onCategory: (Category) -> Unit, onNav: (Sc
                     else set { it.copy(proxyEnabled = v) }
                 }
                 DrawerSwitch(Icons.Rounded.Hub, "禁用 BT", "不解析种子和磁力链接", s.disableBt) { v -> set { it.copy(disableBt = v) } }
+                if (!s.disableBt) {
+                    Text("BT 最大连接数（越多越快，也越费电发热）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 52.dp, top = 2.dp))
+                    Row(Modifier.padding(start = 52.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(50, 100, 200, 400).forEach { c -> FilterChip(s.btMaxConnections == c, { set { it.copy(btMaxConnections = c) } }, label = { Text("$c") }) }
+                    }
+                }
                 DrawerSwitch(Icons.Rounded.FormatListNumbered, "顺序下载", "按添加顺序一个一个下；BT 按分块顺序下（可边下边播）", s.sequential) { v -> set { it.copy(sequential = v) } }
                 DrawerSwitch(Icons.Rounded.Replay, "出错重试", if (s.engine.maxRetries != 0) "网络出错自动重试" else "出错就停", s.engine.maxRetries != 0) { v ->
                     set { it.copy(engine = it.engine.copy(maxRetries = if (v) -1 else 0)) }

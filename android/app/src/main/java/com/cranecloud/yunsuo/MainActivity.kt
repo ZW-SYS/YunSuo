@@ -178,8 +178,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() { super.onResume(); app.foreground = true }
     override fun onPause() { super.onPause(); app.foreground = false }
+    /** 全屏看视频时按 Home 回桌面：进画中画小窗（参考 FOSS Browser / Brave） */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val b = browser ?: return
+        if (app.settings.value.pip && b.wantsPip && !isInPictureInPictureMode) {
+            runCatching {
+                enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
+            }
+        }
+    }
+
+    private var pausedForBg = false
+
+    override fun onStart() {
+        super.onStart()
+        if (pausedForBg) { pausedForBg = false; browser?.onResume() }
+    }
+
     override fun onStop() {
         super.onStop()
+        // 关掉「后台播放」时：离开前台就让网页暂停（画中画不算离开）
+        if (!app.settings.value.bgPlay && !isInPictureInPictureMode && browser != null) { browser?.onPause(); pausedForBg = true }
         // 进程可能被系统回收：随时保存标签
         if (app.settings.value.restoreTabs) browser?.saveTabs()
     }

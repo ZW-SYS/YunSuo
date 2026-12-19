@@ -55,6 +55,9 @@ object Gecko {
         val cb = ContentBlocking.Settings.Builder()
             .antiTracking(if (s.strictTracking) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT)
             .enhancedTrackingProtectionLevel(if (s.strictTracking) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT)
+            .queryParameterStrippingEnabled(s.stripParams)
+            .queryParameterStrippingPrivateBrowsingEnabled(s.stripParams)
+            .queryParameterStrippingStripList(*STRIP_PARAMS)
             .build()
         val rs = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(true)
@@ -71,6 +74,7 @@ object Gecko {
             .contentBlocking(cb)
             .build()
         runtime = GeckoRuntime.create(app, rs)
+        applyDoh(s)
         // 火狐扩展安装的权限确认。云梭自己的安装流程（ExtInstaller）已经弹过确认框，这里直接放行；
         // 其他来源（例如网页触发的安装）弹确认框列出扩展名和权限。不授予隐身权限。
         runtime.webExtensionController.promptDelegate = object : WebExtensionController.PromptDelegate {
@@ -184,6 +188,33 @@ object Gecko {
     suspend fun headersFor(url: String, private: Boolean): JSONObject? =
         request("headers") { put("url", url); put("private", private) }
 
+    /** 常见追踪参数（DuckDuckGo / Brave 的去参数列表里最常见的部分） */
+    val STRIP_PARAMS = arrayOf(
+        "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "utm_name",
+        "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "twclid", "igshid", "mc_eid", "mc_cid",
+        "_hsenc", "_hsmi", "mkt_tok", "oly_anon_id", "oly_enc_id", "vero_id", "rb_clickid", "s_cid", "ttclid",
+        "spm", "scm", "share_token", "share_source", "share_medium", "share_plat", "share_session_id", "share_tag",
+        "share_from", "from_spmid", "timestamp_share", "unique_k", "is_copy_url", "is_from_webapp", "sender_device",
+        "xsec_source", "app_platform", "ug_source", "from_source",
+    )
+
+    val DOH = mapOf(
+        "ali" to "https://dns.alidns.com/dns-query",
+        "tencent" to "https://doh.pub/dns-query",
+        "cloudflare" to "https://cloudflare-dns.com/dns-query",
+        "google" to "https://dns.google/dns-query",
+    )
+
+    /** DoH：模式 2 = 先走加密 DNS，失败回落系统 DNS（国内网络更稳）；5 = 关闭 */
+    private fun applyDoh(s: AppSettings) {
+        val r = runtime.settings
+        val uri = DOH[s.doh]
+        runCatching {
+            if (uri == null) r.setTrustedRecursiveResolverMode(5)
+            else { r.setTrustedRecursiveResolverUri(uri); r.setTrustedRecursiveResolverMode(2) }
+        }.onFailure { Log.w(TAG, "DoH 设置失败", it) }
+    }
+
     /** 运行时可改的设置：暗色、文字缩放、GPC、仅 HTTPS、跟踪保护、JavaScript */
     fun applySettings(s: AppSettings) {
         if (!::runtime.isInitialized) return
@@ -194,6 +225,9 @@ object Gecko {
         r.setAllowInsecureConnections(if (s.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY else GeckoRuntimeSettings.ALLOW_ALL)
         r.contentBlocking.setAntiTracking(if (s.strictTracking) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT)
         r.contentBlocking.setEnhancedTrackingProtectionLevel(if (s.strictTracking) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT)
+        r.contentBlocking.setQueryParameterStrippingEnabled(s.stripParams)
+        r.contentBlocking.setQueryParameterStrippingPrivateBrowsingEnabled(s.stripParams)
+        applyDoh(s)
         applyFingerprint(s)
         AdBlock.configure(s.adultAdBlock, s.adCustomRules, s.trackerBlock, app)
         syncCfg(); syncPage()

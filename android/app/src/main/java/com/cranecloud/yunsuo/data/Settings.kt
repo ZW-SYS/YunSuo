@@ -54,6 +54,8 @@ data class AppSettings(
     val priorityNew: Boolean = false,
     val sequential: Boolean = false,
     val disableBt: Boolean = false,
+    /** BT 全局最大连接数：连太多手机发热、Socket 吃紧 */
+    val btMaxConnections: Int = 200,
     val wifiOffWhenDone: Boolean = false,
     val removeWhenDone: Boolean = false,
     val notifySound: Boolean = true,
@@ -77,6 +79,13 @@ data class AppSettings(
     val restoreTabs: Boolean = true,
     val openAppLinks: Boolean = true,
     val gpc: Boolean = false,
+    /** 去掉链接里的追踪参数（utm_*、fbclid…）——参考 DuckDuckGo / Brave */
+    val stripParams: Boolean = true,
+    /** 加密 DNS（DoH）：off / ali / tencent / cloudflare / google */
+    val doh: String = "off",
+    /** 切到后台或锁屏时继续播放网页音视频；全屏视频回桌面进画中画——参考 FOSS Browser / Brave */
+    val bgPlay: Boolean = true,
+    val pip: Boolean = true,
     val httpsOnly: Boolean = false,
     val strictTracking: Boolean = false,
     val clearOnExit: Boolean = false,
@@ -228,6 +237,7 @@ class SettingsRepo(ctx: Context) {
             priorityNew = sp.getBoolean("priorityNew", false),
             sequential = sp.getBoolean("sequential", false),
             disableBt = sp.getBoolean("disableBt", false),
+            btMaxConnections = sp.getInt("btMaxConnections", 200),
             wifiOffWhenDone = sp.getBoolean("wifiOffWhenDone", false),
             removeWhenDone = sp.getBoolean("removeWhenDone", false),
             notifySound = sp.getBoolean("notifySound", true),
@@ -246,6 +256,10 @@ class SettingsRepo(ctx: Context) {
             restoreTabs = sp.getBoolean("restoreTabs", true),
             openAppLinks = sp.getBoolean("openAppLinks", true),
             gpc = sp.getBoolean("gpc", false),
+            stripParams = sp.getBoolean("stripParams", true),
+            doh = sp.getString("doh", "off")!!,
+            bgPlay = sp.getBoolean("bgPlay", true),
+            pip = sp.getBoolean("pip", true),
             httpsOnly = sp.getBoolean("httpsOnly", false),
             strictTracking = sp.getBoolean("strictTracking", false),
             clearOnExit = sp.getBoolean("clearOnExit", false),
@@ -281,14 +295,14 @@ class SettingsRepo(ctx: Context) {
             .putString("proxyUser", s.proxy.user).putString("proxyPass", s.proxy.password).putBoolean("proxyEnabled", s.proxyEnabled)
             .putBoolean("speedLimitOn", s.speedLimitOn).putInt("speedLimitKb", s.speedLimitKb)
             .putInt("batteryStop", s.batteryStop).putBoolean("priorityNew", s.priorityNew).putBoolean("sequential", s.sequential)
-            .putBoolean("disableBt", s.disableBt).putBoolean("wifiOffWhenDone", s.wifiOffWhenDone).putBoolean("removeWhenDone", s.removeWhenDone)
+            .putBoolean("disableBt", s.disableBt).putInt("btMaxConnections", s.btMaxConnections).putBoolean("wifiOffWhenDone", s.wifiOffWhenDone).putBoolean("removeWhenDone", s.removeWhenDone)
             .putBoolean("notifySound", s.notifySound).putBoolean("notifyVibrate", s.notifyVibrate).putBoolean("notifyHeadsUp", s.notifyHeadsUp)
             .putBoolean("adultAdBlock", s.adultAdBlock).putString("adCustomRules", s.adCustomRules)
             .putBoolean("webDark", s.webDark).putBoolean("javascript", s.javascript).putBoolean("desktopDefault", s.desktopDefault)
             .putBoolean("forceContextMenu", s.forceContextMenu).putInt("textZoom", s.textZoom)
             .putString("startWallpaper", s.startWallpaper).putBoolean("startLogo", s.startLogo).putBoolean("startRecent", s.startRecent)
             .putBoolean("restoreTabs", s.restoreTabs).putBoolean("openAppLinks", s.openAppLinks)
-            .putBoolean("gpc", s.gpc).putBoolean("httpsOnly", s.httpsOnly).putBoolean("strictTracking", s.strictTracking)
+            .putBoolean("gpc", s.gpc).putBoolean("stripParams", s.stripParams).putString("doh", s.doh).putBoolean("bgPlay", s.bgPlay).putBoolean("pip", s.pip).putBoolean("httpsOnly", s.httpsOnly).putBoolean("strictTracking", s.strictTracking)
             .putBoolean("clearOnExit", s.clearOnExit).putBoolean("noHistory", s.noHistory)
             .putBoolean("trackerBlock", s.trackerBlock).putBoolean("antiFingerprint", s.antiFingerprint).putString("permLocation", s.permLocation).putString("permCamera", s.permCamera)
             .putString("permMic", s.permMic).putString("autoplay", s.autoplay)

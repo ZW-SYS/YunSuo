@@ -149,6 +149,7 @@ internal fun BrowserMenuSheet(
                     A("查看页面资源", Icons.Rounded.Inventory2) { if (page) onSheet(SheetRef.RESOURCES) else needPage {} },
                     A("资源嗅探", Icons.Rounded.VideoLibrary) { if (page) onSheet(SheetRef.MEDIA) else needPage {} },
                     A("页内查找", Icons.Rounded.FindInPage) { needPage { b.find = com.cranecloud.yunsuo.browser.FindState("", 0, 0) } },
+                    A(if (tab.translated) "显示原文" else "翻译成中文", Icons.Rounded.Translate) { needPage { b.translate(tab) } },
                     A("阅读模式", Icons.AutoMirrored.Rounded.ChromeReaderMode) { needPage { b.scope.launch { BrowserActions.reader(b, tab) } } },
                     A("朗读网页", Icons.Rounded.RecordVoiceOver) {
                         needPage {
@@ -184,6 +185,7 @@ internal fun BrowserMenuSheet(
                 ActionGrid(listOf(
                     A("导入 Cookies", Icons.Rounded.Cookie) { onDlg(DlgRef.COOKIES) },
                     A("清除浏览数据", Icons.Rounded.CleaningServices) { onDlg(DlgRef.CLEAR) },
+                    A("一键清除", Icons.Rounded.LocalFireDepartment) { onDlg(DlgRef.FIRE) },
                     A("管理广告拦截规则", Icons.Rounded.Rule) { act { onNav(Screen.BrowserPage("adrules")) } },
                     A("站点设置列表", Icons.Rounded.Tune) { act { onNav(Screen.BrowserPage("sites")) } },
                     A("扩展", Icons.Rounded.Extension) { act { onNav(Screen.BrowserPage("extensions")) } },
@@ -214,7 +216,7 @@ internal fun BrowserMenuSheet(
 
 /** 菜单里引用底部面板 / 对话框（BrowserScreen 里的私有枚举通过名字转换） */
 internal object SheetRef { const val BOOKMARKS = "BOOKMARKS"; const val HISTORY = "HISTORY"; const val RESOURCES = "RESOURCES"; const val MEDIA = "MEDIA" }
-internal object DlgRef { const val SAVE = "SAVE"; const val COOKIES = "COOKIES"; const val CLEAR = "CLEAR" }
+internal object DlgRef { const val SAVE = "SAVE"; const val COOKIES = "COOKIES"; const val CLEAR = "CLEAR"; const val FIRE = "FIRE" }
 
 private data class A(val label: String, val icon: ImageVector, val onClick: () -> Unit)
 

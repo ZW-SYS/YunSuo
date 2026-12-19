@@ -81,7 +81,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 private enum class Sheet { NONE, TABS, BOOKMARKS, HISTORY, MEDIA, SHIELD, MENU, RESOURCES, CUSTOMIZE }
-private enum class Dlg { NONE, SAVE, COOKIES, CLEAR }
+private enum class Dlg { NONE, SAVE, COOKIES, CLEAR, FIRE }
 
 @Composable
 fun BrowserScreen(b: BrowserController, onExit: () -> Unit, onDownload: (PendingAdd) -> Unit, onNav: (Screen) -> Unit, onScanQr: ((String?) -> Unit) -> Unit) {
@@ -209,6 +209,14 @@ fun BrowserScreen(b: BrowserController, onExit: () -> Unit, onDownload: (Pending
         Dlg.SAVE -> SavePageDialog(b, tab) { dlg = Dlg.NONE }
         Dlg.COOKIES -> ImportCookiesDialog(b, tab) { dlg = Dlg.NONE }
         Dlg.CLEAR -> ClearDataDialog { dlg = Dlg.NONE }
+        Dlg.FIRE -> AlertDialog(
+            onDismissRequest = { dlg = Dlg.NONE },
+            icon = { Icon(Icons.Rounded.LocalFireDepartment, null) },
+            title = { Text("一键清除") },
+            text = { Text("关闭所有标签，并清空历史、Cookie、缓存、网站数据和网站权限。登录状态都会丢失，下载任务不受影响。") },
+            confirmButton = { TextButton({ dlg = Dlg.NONE; b.fire() }) { Text("全部清除") } },
+            dismissButton = { TextButton({ dlg = Dlg.NONE }) { Text("取消") } },
+        )
         Dlg.NONE -> {}
     }
     b.longPress?.let { lp ->

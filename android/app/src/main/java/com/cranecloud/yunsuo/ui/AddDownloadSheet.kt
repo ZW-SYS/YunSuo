@@ -376,9 +376,9 @@ private fun ProbeCard(probing: Boolean, probe: ProbeResult?, error: String?) {
                     FileIcon(probe.fileName, 40.dp)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text(Fmt.size(probe.size), fontWeight = FontWeight.Bold)
+                        Text(if (probe.live) "直播流 · 大小未知" else Fmt.size(probe.size), fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Pill(if (probe.resumable) "可续传 · 多线程" else "不可续传", if (probe.resumable) Emerald else Amber)
+                            Pill(when { probe.live -> "直播录制 · 断线续录"; probe.resumable -> "可续传 · 多线程"; else -> "不可续传" }, if (probe.resumable || probe.live) Emerald else Amber)
                             Pill(probe.httpVersion.uppercase(), MaterialTheme.colorScheme.primary)
                         }
                     }
