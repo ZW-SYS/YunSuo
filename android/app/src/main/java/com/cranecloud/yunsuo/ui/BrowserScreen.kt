@@ -128,8 +128,7 @@ fun BrowserScreen(b: BrowserController, onExit: () -> Unit, onDownload: (Pending
             b.find != null -> b.closeFind()
             b.pickMode -> b.cancelPick()
             tab.canBack -> tab.session.goBack()
-            !tab.isBlank -> b.goHome(tab)
-            b.tabs.size > 1 -> b.closeTab(tab)
+            // 没有后退历史：直接回云梭下载列表（标签保留，下次进来还在）
             else -> onExit()
         }
     }
@@ -169,7 +168,7 @@ fun BrowserScreen(b: BrowserController, onExit: () -> Unit, onDownload: (Pending
             }
             if (!full) {
                 if (b.find != null) FindBar(b) else BottomBar(b, tab, onEdit = { editing = true }, onTabs = { sheet = Sheet.TABS },
-                    onMenu = { sheet = Sheet.MENU }, onShield = { sheet = Sheet.SHIELD })
+                    onMenu = { sheet = Sheet.MENU }, onShield = { sheet = Sheet.SHIELD }, onDownloads = onExit)
             }
         }
         if (editing) SearchOverlay(b, tab, onClose = { editing = false }, onScan = {
@@ -180,7 +179,11 @@ fun BrowserScreen(b: BrowserController, onExit: () -> Unit, onDownload: (Pending
     when (sheet) {
         Sheet.TABS -> TabsSheet(b) { sheet = Sheet.NONE }
         Sheet.BOOKMARKS, Sheet.HISTORY -> LibrarySheet(b, sheet == Sheet.HISTORY) { sheet = Sheet.NONE }
-        Sheet.MEDIA -> MediaSheet(tab, onDismiss = { sheet = Sheet.NONE }) { s -> sheet = Sheet.NONE; download(s.url, mediaName(s)) }
+        Sheet.MEDIA -> MediaSheet(tab, b, onDismiss = { sheet = Sheet.NONE }) { s ->
+            sheet = Sheet.NONE
+            // 一次性 / 带签名的链接：点下载时再让页面报一遍，用最新嗅探到的地址，并带上当前的 Cookie / Referer / Origin
+            scope.launch { val f = b.freshest(tab, s); download(f.url, mediaName(f)) }
+        }
         Sheet.SHIELD -> ShieldSheet(b, tab, onRules = { sheet = Sheet.NONE; onNav(Screen.BrowserPage("adrules")) }) { sheet = Sheet.NONE }
         Sheet.RESOURCES -> ResourcesSheet(b, tab, onDismiss = { sheet = Sheet.NONE }) { urls ->
             sheet = Sheet.NONE
@@ -327,11 +330,12 @@ private fun StartPage(b: BrowserController, tab: Tab, onSearch: () -> Unit, onSc
 
 /** 网站图标：缓存里有就显示，没有就下载；失败显示首字 */
 @Composable
-fun SiteIcon(url: String, title: String, size: Dp, corner: Dp = size / 3) {
+fun SiteIcon(url: String, title: String, size: Dp, corner: Dp = size / 3, fetch: Boolean = true) {
     val host = remember(url) { Favicons.hostOf(url) }
     val ver = host?.let { Favicons.version[it] } ?: 0
     val bmp = remember(host, ver) { host?.let { Favicons.get(it) }?.asImageBitmap() }
-    LaunchedEffect(host) { if (host != null && bmp == null) Favicons.ensure(url) }
+    // fetch=false：无痕标签不去下载、不往磁盘缓存图标（否则会留下访问过哪些网站的痕迹）
+    LaunchedEffect(host) { if (fetch && host != null && bmp == null) Favicons.ensure(url) }
     if (bmp != null) Box(Modifier.size(size).clip(RoundedCornerShape(corner)).background(Color.White), contentAlignment = Alignment.Center) {
         Image(bmp, null, modifier = Modifier.size(size * 0.62f))
     } else LetterIcon(title.ifBlank { host ?: "?" }, colorFor(url), size, corner)
@@ -546,10 +550,12 @@ private fun Banner(icon: ImageVector, text: String, action: String, onAction: ()
 // ═══════════════════ 底部栏（地址栏在底部） ═══════════════════
 
 @Composable
-private fun BottomBar(b: BrowserController, tab: Tab, onEdit: () -> Unit, onTabs: () -> Unit, onMenu: () -> Unit, onShield: () -> Unit) {
+private fun BottomBar(b: BrowserController, tab: Tab, onEdit: () -> Unit, onTabs: () -> Unit, onMenu: () -> Unit, onShield: () -> Unit, onDownloads: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     val s by ctx.app.settings.state.collectAsState()
+    val views by ctx.app.manager.views.collectAsState()
+    val active = views.count { it.status.isActive }
     Surface(color = scheme.surfaceContainer, shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), shadowElevation = 10.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.navigationBarsPadding()) {
             if (tab.progress < 100 && !tab.isBlank) LinearProgressIndicator(
@@ -586,6 +592,12 @@ private fun BottomBar(b: BrowserController, tab: Tab, onEdit: () -> Unit, onTabs
                 IconButton(onTabs) {
                     Box(Modifier.size(24.dp).border(2.dp, LocalContentColor.current, RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
                         Text(if (b.tabs.size > 99) ":)" else "${b.tabs.size}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                // 常驻「下载」：一点回到云梭下载列表，角标是正在下载的任务数
+                IconButton(onDownloads) {
+                    BadgedBox(badge = { if (active > 0) Badge(containerColor = scheme.primary, contentColor = scheme.onPrimary) { Text(if (active > 99) "99+" else "$active", fontSize = 9.sp) } }) {
+                        Icon(Icons.Rounded.Download, "下载列表")
                     }
                 }
                 IconButton(onMenu) { Icon(Icons.Rounded.MoreVert, "菜单") }

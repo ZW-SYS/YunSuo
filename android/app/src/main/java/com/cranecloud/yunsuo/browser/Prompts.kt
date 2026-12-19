@@ -182,11 +182,12 @@ class Prompts(private val b: BrowserController) {
     // ───────────── 网站权限 ─────────────
 
     private fun ask(t: Tab, what: String, onResult: (Boolean, Boolean) -> Unit) {
-        val remember = android.widget.CheckBox(act).apply { text = "记住这个网站的选择" }
+        // 无痕标签不把选择写到磁盘
+        val remember = android.widget.CheckBox(act).apply { text = "记住这个网站的选择"; visibility = if (t.incognito) android.view.View.GONE else android.view.View.VISIBLE }
         var done = false
         builder().setTitle(t.host ?: "网页").setMessage("想要$what").setView(pad(remember))
-            .setPositiveButton("允许") { _, _ -> done = true; onResult(true, remember.isChecked) }
-            .setNegativeButton("拒绝") { _, _ -> done = true; onResult(false, remember.isChecked) }
+            .setPositiveButton("允许") { _, _ -> done = true; onResult(true, remember.isChecked && !t.incognito) }
+            .setNegativeButton("拒绝") { _, _ -> done = true; onResult(false, remember.isChecked && !t.incognito) }
             .setOnDismissListener { if (!done) onResult(false, false) }.show()
     }
 

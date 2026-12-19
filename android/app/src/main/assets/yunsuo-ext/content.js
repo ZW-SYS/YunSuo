@@ -23,7 +23,30 @@
     queue.splice(0).forEach(m => { try { port.postMessage(m); } catch (e) {} });
   }
   init();
-  window.addEventListener('pageshow', e => { if (e.persisted && !port) init(); });
+  // 从往返缓存（后退 / 前进）恢复的页面不会重新发请求，嗅探不到：把页面已经加载过的媒体地址报给原生
+  window.addEventListener('pageshow', e => {
+    if (!e.persisted) return;
+    if (!port) init();
+    setTimeout(() => send({ t: 'mediaScan', list: scanMedia() }), 300);
+  });
+  try { performance.setResourceTimingBufferSize(3000); } catch (e) {}
+
+  const MEDIA_RE = /\.(m3u8|mpd|mp4|m4v|webm|flv|mkv|mov|mp3|m4a|aac|flac|wav)(\?|#|$)|\/m3u8(\?|$)/i;
+  function scanMedia() {
+    const out = [], seen = new Set();
+    try {
+      performance.getEntriesByType('resource').forEach(e => {
+        const u = e.name;
+        if (!u || seen.has(u) || !/^https?:/.test(u) || !MEDIA_RE.test(u)) return;
+        seen.add(u); out.push({ url: u, time: Math.round(performance.timeOrigin + e.startTime) });
+      });
+    } catch (e) {}
+    document.querySelectorAll('video,audio,video source,audio source').forEach(v => {
+      const u = abs(v.currentSrc || v.src);
+      if (u && !seen.has(u)) { seen.add(u); out.push({ url: u, time: Date.now() }); }
+    });
+    return out;
+  }
 
   function onMsg(m) {
     if (!m || m.t !== 'req') return;
@@ -104,6 +127,7 @@
     },
     pick: () => { pick(); return true; },
     info: () => ({ title: document.title, url: location.href }),
+    media: () => ({ list: scanMedia() }),
   };
 
   // 点选隐藏元素

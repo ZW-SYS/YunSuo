@@ -32,6 +32,10 @@ object AdBlock {
     @Volatile private var subAllow: Set<String> = emptySet()
     /** 内置「成人网站弹窗广告」规则组开关、自定义规则 */
     @Volatile var adultEnabled = true; private set
+    /** 内置「追踪器拦截」规则组（来自 Obscura，Apache-2.0，见 assets/adblock） */
+    @Volatile var trackerEnabled = true; private set
+    @Volatile private var trackers: Set<String>? = null
+    const val TRACKER_ASSET = "adblock/obscura-trackers.txt"
     @Volatile private var custom = ""
     private val loading = AtomicBoolean(false)
     @Volatile var ruleCount = BUILTIN.size; private set
@@ -43,11 +47,20 @@ object AdBlock {
     val builtinCount get() = BUILTIN.size
     val adultCount get() = AdultAds.DOMAINS.size
     val subCount get() = subBlock.size
+    val trackerCount get() = trackers?.size ?: 3520
 
-    /** 设置变了：成人规则组开关、自定义规则。 */
-    fun configure(adult: Boolean, customRules: String) {
-        if (adult == adultEnabled && customRules == custom) return
-        adultEnabled = adult; custom = customRules
+    /** 读打包在 APK 里的追踪器域名列表（一行一个，# 开头是注释） */
+    fun loadTrackers(ctx: Context): Set<String> = trackers ?: runCatching {
+        ctx.assets.open(TRACKER_ASSET).bufferedReader().useLines { ls ->
+            ls.map { it.trim().lowercase() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toHashSet()
+        }
+    }.getOrDefault(emptySet()).also { if (it.isNotEmpty()) trackers = it }
+
+    /** 设置变了：成人规则组 / 追踪器规则组开关、自定义规则。 */
+    fun configure(adult: Boolean, customRules: String, tracker: Boolean = trackerEnabled, ctx: Context? = null) {
+        val fresh = tracker && trackers == null && ctx != null && loadTrackers(ctx).isNotEmpty()
+        if (!fresh && adult == adultEnabled && customRules == custom && tracker == trackerEnabled) return
+        adultEnabled = adult; custom = customRules; trackerEnabled = tracker
         rebuild()
     }
 
@@ -58,6 +71,7 @@ object AdBlock {
     private fun rebuild() {
         val b = HashSet<String>(BUILTIN); val a = HashSet<String>()
         if (adultEnabled) b += AdultAds.DOMAINS
+        if (trackerEnabled) trackers?.let { b += it }
         b += subBlock; a += subAllow
         custom.lines().forEach { parseLine(it, b, a) }
         block = b; allow = a; ruleCount = b.size

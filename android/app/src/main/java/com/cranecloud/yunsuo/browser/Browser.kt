@@ -59,6 +59,8 @@ class Tab(val id: Long, val incognito: Boolean, var session: GeckoSession) {
     var crashed by mutableStateOf(false)
     var thumb by mutableStateOf<Bitmap?>(null)
     val media = mutableStateListOf<Sniffed>()
+    /** 每个页面地址嗅探到的媒体（后退 / 前进从往返缓存恢复页面时不会重新请求，用这里的记录补回） */
+    val mediaByPage = LinkedHashMap<String, List<Sniffed>>()
     /** 内置扩展里的标签 id（用来对应后台的拦截 / 嗅探事件） */
     @Volatile var extTabId = -1
     /** 内容脚本的通信口（每次换页面会重连） */
@@ -114,6 +116,16 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
 
     init {
         Gecko.listener = this
+        Gecko.installPromptUi = { text ->
+            GeckoResult<Boolean>().also { r ->
+                var answered = false
+                android.app.AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("添加火狐扩展？").setMessage("$text\n\n只安装你信任的扩展。")
+                    .setPositiveButton("添加") { _, _ -> answered = true; r.complete(true) }
+                    .setNegativeButton("取消") { _, _ -> answered = true; r.complete(false) }
+                    .setOnDismissListener { if (!answered) r.complete(false) }.show()
+            }
+        }
         store.onRulesChanged = { Gecko.syncWhite(); Gecko.syncPage() }
         Gecko.withExt { e -> tabs.forEach { attachExt(it, e) } }
         refreshExtensions()
@@ -177,6 +189,8 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         tabs.removeAt(i)
         if (view.session === t.session) view.releaseSession()
         runCatching { t.session.close() }
+        t.media.clear(); t.mediaByPage.clear(); t.thumb = null
+        if (t.incognito && tabs.none { it.incognito }) Gecko.clearPrivateCookies()
         if (tabs.isEmpty()) { current = 0; return }
         if (i < current) current-- 
         if (current >= tabs.size) current = tabs.size - 1
@@ -185,8 +199,10 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
 
     fun closeAll() {
         view.releaseSession()
+        val hadPrivate = tabs.any { it.incognito }
         tabs.toList().forEach { runCatching { it.session.close() } }
         tabs.clear(); current = 0
+        if (hadPrivate) Gecko.clearPrivateCookies()
     }
 
     /** 克隆标签：带上后退历史 */
@@ -350,6 +366,8 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         val ref = j?.optString("referer")?.takeIf { it.isNotBlank() } ?: t?.url?.takeIf { it.startsWith("http") }
         ref?.let { h["Referer"] = it }
         j?.optString("cookie")?.takeIf { it.isNotBlank() }?.let { h["Cookie"] = it }
+        // 跨域 XHR / fetch 取的 m3u8 会带 Origin，部分防盗链 CDN 会校验它
+        j?.optString("origin")?.takeIf { it.isNotBlank() && it != "null" }?.let { h["Origin"] = it }
         val ua = j?.optString("ua")?.takeIf { it.isNotBlank() } ?: t?.let { userAgent(it) }
         ua?.let { h["User-Agent"] = it }
         return h
@@ -426,12 +444,51 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
 
     override fun onBlocked(tabId: Int, count: Int) = dispatch(tabId) { it.blocked += count }
 
-    override fun onMedia(tabId: Int, url: String, type: String, size: Long) = dispatch(tabId) { t ->
-        if (!settings.sniffMedia || url.isBlank()) return@dispatch
+    override fun onMedia(tabId: Int, url: String, type: String, size: Long) = dispatch(tabId) { t -> addMedia(t, url, type, size) }
+
+    /**
+     * 记录嗅探结果。同一个地址（去掉查询参数）只留最新的一条：一次性 token / 带签名的链接，
+     * 后发现的才是有效的，旧的会被替换掉。
+     */
+    internal fun addMedia(t: Tab, url: String, type: String, size: Long = -1, time: Long = System.currentTimeMillis()) {
+        if (!settings.sniffMedia || url.isBlank() || url.startsWith("blob:") || url.startsWith("data:")) return
         val key = url.substringBefore('?')
-        val s = Sniffed(url, type, t.url, t.title, size)
         val i = t.media.indexOfFirst { it.url.substringBefore('?') == key }
+        if (i >= 0 && t.media[i].time > time) return
+        val s = Sniffed(url, type, t.url, t.title, if (size < 0 && i >= 0 && t.media[i].url == url) t.media[i].size else size, time)
         if (i >= 0) t.media[i] = s else t.media.add(s)
+        if (t.url.isNotBlank() && !t.incognito) rememberMedia(t)
+    }
+
+    private fun rememberMedia(t: Tab) {
+        t.mediaByPage.remove(t.url)
+        t.mediaByPage[t.url] = t.media.toList()
+        while (t.mediaByPage.size > 20) t.mediaByPage.remove(t.mediaByPage.keys.first())
+    }
+
+    /** 让页面报一遍它加载过的媒体地址（Performance 资源记录 + video 元素），合并进嗅探列表 */
+    suspend fun rescanMedia(t: Tab): Int {
+        val j = pageRequest(t, "media", 2500) ?: return 0
+        val a = j.optJSONArray("list") ?: return 0
+        var n = 0
+        for (k in 0 until a.length()) {
+            val o = a.optJSONObject(k) ?: continue
+            val u = o.optString("url"); val type = mediaType(u) ?: continue
+            if (NO_SNIFF.any { d -> Uri.parse(u).host?.let { it == d || it.endsWith(".$d") } == true }) continue
+            addMedia(t, u, type, -1, o.optLong("time", System.currentTimeMillis())); n++
+        }
+        return n
+    }
+
+    /**
+     * 下载嗅探到的资源前取「最新」的地址：先让页面再报一遍，
+     * 同名文件（路径最后一段相同）如果有更新的地址就用新的（旧地址可能是已经用过 / 过期的一次性链接）。
+     */
+    suspend fun freshest(t: Tab, s: Sniffed): Sniffed {
+        rescanMedia(t)
+        val name = s.url.substringBefore('?').substringAfterLast('/')
+        return t.media.filter { it.type == s.type && it.url.substringBefore('?').substringAfterLast('/') == name }.maxByOrNull { it.time }
+            ?.takeIf { it.time >= s.time } ?: s
     }
 
     // ───────────── 每个标签的回调 ─────────────
@@ -469,6 +526,11 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
                 toast("已隐藏，以后打开 $host 也会自动隐藏")
             }
             "popup" -> t.popupsBlocked++
+            "mediaScan" -> m.optJSONArray("list")?.let { a ->
+                for (k in 0 until a.length()) a.optJSONObject(k)?.let { o ->
+                    val u = o.optString("url"); mediaType(u)?.let { type -> addMedia(t, u, type, -1, o.optLong("time", System.currentTimeMillis())) }
+                }
+            }
             "res" -> pendingReq.remove(m.optInt("id"))?.complete(m.optJSONObject("data"))
         }
     }
@@ -481,7 +543,11 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         s.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 val u = url.orEmpty()
-                if (u.substringBefore('#') != t.url.substringBefore('#')) { t.media.clear(); t.blocked = 0; t.popupsBlocked = 0; t.thumb = null }
+                if (u.substringBefore('#') != t.url.substringBefore('#')) {
+                    t.media.clear(); t.blocked = 0; t.popupsBlocked = 0; t.thumb = null
+                    // 后退 / 前进回到看过的页面：先放回上次嗅探到的（新请求会替换掉同名旧地址）
+                    t.mediaByPage[u]?.let { t.media.addAll(it) }
+                }
                 t.url = if (u == "about:blank") "" else u
             }
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { t.canBack = canGoBack }
@@ -491,6 +557,11 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
                 val uri = req.uri
                 val low = uri.lowercase()
                 if (low.startsWith("http:") || low.startsWith("https:")) {
+                    // AMO「添加到 Firefox」/ .xpi 链接：交给云梭的扩展安装流程（自己下载、显示权限、明确报错）
+                    if (ExtInstaller.isInstallUrl(uri) && (req.hasUserGesture || req.isDirectNavigation)) {
+                        main.post { ExtInstaller.start(activity, uri, t.url.takeIf { it.startsWith("http") }, onInstalled = { hookExtension(it); refreshExtensions() }) { refreshExtensions() } }
+                        return GeckoResult.deny()
+                    }
                     val host = runCatching { Uri.parse(uri).host?.lowercase() }.getOrNull()
                     val st = settings
                     if (st.adBlock && !req.isDirectNavigation && !req.isRedirect && host != null && !store.isWhitelisted(t.host) && !store.isWhitelisted(host)) {
@@ -529,10 +600,14 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
             }
         }
         s.progressDelegate = object : GeckoSession.ProgressDelegate {
-            override fun onPageStart(session: GeckoSession, url: String) { t.progress = 5 }
+            override fun onPageStart(session: GeckoSession, url: String) {
+                t.progress = 5
+                // 刷新 / 重新打开同一页面：旧的一次性链接作废，列表清空重新嗅探
+                if (url.substringBefore('#') == t.url.substringBefore('#')) { t.media.clear(); t.mediaByPage.remove(t.url) }
+            }
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 t.progress = 100
-                if (!t.incognito && !t.isBlank) store.updateHistoryTitle(t.url, t.title)
+                if (!t.incognito && !settings.noHistory && !t.isBlank) store.updateHistoryTitle(t.url, t.title)
             }
             override fun onProgressChange(session: GeckoSession, progress: Int) { t.progress = progress }
             override fun onSecurityChange(session: GeckoSession, info: GeckoSession.ProgressDelegate.SecurityInformation) { t.secure = info.isSecure }
@@ -540,7 +615,7 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         }
         s.historyDelegate = object : GeckoSession.HistoryDelegate {
             override fun onVisited(session: GeckoSession, url: String, lastVisitedURL: String?, flags: Int): GeckoResult<Boolean>? {
-                if (t.incognito || flags and GeckoSession.HistoryDelegate.VISIT_TOP_LEVEL == 0) return GeckoResult.fromValue(false)
+                if (t.incognito || settings.noHistory || flags and GeckoSession.HistoryDelegate.VISIT_TOP_LEVEL == 0) return GeckoResult.fromValue(false)
                 if (flags and (GeckoSession.HistoryDelegate.VISIT_REDIRECT_SOURCE or GeckoSession.HistoryDelegate.VISIT_REDIRECT_SOURCE_PERMANENT or GeckoSession.HistoryDelegate.VISIT_UNRECOVERABLE_ERROR) != 0) return GeckoResult.fromValue(false)
                 store.addHistory(t.title, url)
                 return GeckoResult.fromValue(true)
@@ -549,7 +624,7 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         s.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 t.title = title.orEmpty()
-                if (!t.incognito && !t.isBlank) store.updateHistoryTitle(t.url, t.title)
+                if (!t.incognito && !settings.noHistory && !t.isBlank) store.updateHistoryTitle(t.url, t.title)
             }
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) { if (tab === t) fullscreen = fullScreen }
             override fun onCloseRequest(session: GeckoSession) { closeTab(t); if (tabs.isEmpty()) newTab() }
@@ -581,7 +656,7 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         // 火狐扩展安装包：交给 GeckoView 安装，而不是当普通文件下载
         if (mime == "application/x-xpinstall" || url.substringBefore('?').endsWith(".xpi", true)) {
             runCatching { r.body?.close() }
-            confirmInstall(url, name)
+            ExtInstaller.start(activity, url, t.url.takeIf { it.startsWith("http") }, onInstalled = { hookExtension(it); refreshExtensions() }) { refreshExtensions() }
             return
         }
         if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -597,30 +672,31 @@ class BrowserController(val activity: Activity, val store: BrowserStore, interna
         }
     }
 
-    /** 安装火狐扩展（来自 addons.mozilla.org 页面、链接或本地 file://） */
-    fun confirmInstall(url: String, name: String?) {
-        android.app.AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("安装火狐扩展？").setMessage((name ?: url.substringAfterLast('/')) + "\n\n只安装你信任的扩展。")
-            .setPositiveButton("安装") { _, _ -> installExtension(url) }
-            .setNegativeButton("取消", null).show()
+    /** 安装火狐扩展（AMO 页面链接、下载链接、.xpi 地址或本地 file://），流程见 ExtInstaller */
+    fun installExtension(url: String, done: ((Boolean) -> Unit)? = null) {
+        ExtInstaller.start(activity, url, null, onInstalled = { hookExtension(it) }) { ok -> refreshExtensions(); done?.invoke(ok) }
     }
 
-    fun installExtension(url: String, method: String = org.mozilla.geckoview.WebExtensionController.INSTALLATION_METHOD_MANAGER, done: ((Boolean) -> Unit)? = null) {
-        toast("正在安装扩展…")
-        runtime.webExtensionController.install(url, method).accept({ e ->
-            if (e != null) { hookExtension(e); toast("已安装：${e.metaData.name}") }
-            refreshExtensions(); done?.invoke(e != null)
-        }, { err ->
-            val msg = err?.message.orEmpty()
-            toast(when {
-                msg.contains("SIGN", true) || msg.contains("signature", true) -> "安装失败：扩展没有 Mozilla 签名"
-                msg.contains("CORRUPT", true) -> "安装失败：文件损坏或不是扩展"
-                msg.contains("INCOMPATIBLE", true) -> "安装失败：扩展不兼容安卓版"
-                msg.contains("NETWORK", true) -> "安装失败：下载不了扩展"
-                else -> "安装失败：$msg"
-            })
-            done?.invoke(false)
-        })
+    /** 网页截图（可见区域），存到下载目录 */
+    fun screenshot(t: Tab) {
+        if (view.session !== t.session) { toast("截图失败：页面不在前台"); return }
+        view.capturePixels().accept({ bmp ->
+            if (bmp == null) { toast("截图失败"); return@accept }
+            scope.launch {
+                val f = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = File(settings.downloadDir).apply { mkdirs() }
+                        val base = (t.title.ifBlank { t.host ?: "网页" }).replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").take(40)
+                        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                        val f = File(dir, "截图_${base}_$stamp.png")
+                        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        android.media.MediaScannerConnection.scanFile(activity, arrayOf(f.absolutePath), arrayOf("image/png"), null)
+                        f
+                    }.getOrNull()
+                }
+                toast(if (f != null) "截图已保存：${f.name}" else "截图保存失败（检查下载目录权限）")
+            }
+        }, { toast("截图失败：${it?.message ?: ""}") })
     }
 
     private fun extFor(mime: String?) = mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "bin"

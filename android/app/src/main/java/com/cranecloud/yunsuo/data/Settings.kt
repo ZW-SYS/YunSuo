@@ -80,6 +80,12 @@ data class AppSettings(
     val httpsOnly: Boolean = false,
     val strictTracking: Boolean = false,
     val clearOnExit: Boolean = false,
+    /** 普通标签不记录浏览历史（Cookie、登录照常保留；与无痕模式不同） */
+    val noHistory: Boolean = false,
+    /** 内置规则组「追踪器拦截」（Obscura 列表） */
+    val trackerBlock: Boolean = true,
+    /** 防指纹：GeckoView 指纹保护 + 隐藏 navigator.webdriver */
+    val antiFingerprint: Boolean = false,
     /** 网站权限默认值：ask / block（通知只有 block） */
     val permLocation: String = "ask",
     val permCamera: String = "ask",
@@ -243,6 +249,9 @@ class SettingsRepo(ctx: Context) {
             httpsOnly = sp.getBoolean("httpsOnly", false),
             strictTracking = sp.getBoolean("strictTracking", false),
             clearOnExit = sp.getBoolean("clearOnExit", false),
+            noHistory = sp.getBoolean("noHistory", false),
+            trackerBlock = sp.getBoolean("trackerBlock", true),
+            antiFingerprint = sp.getBoolean("antiFingerprint", false),
             permLocation = sp.getString("permLocation", "ask")!!,
             permCamera = sp.getString("permCamera", "ask")!!,
             permMic = sp.getString("permMic", "ask")!!,
@@ -280,7 +289,8 @@ class SettingsRepo(ctx: Context) {
             .putString("startWallpaper", s.startWallpaper).putBoolean("startLogo", s.startLogo).putBoolean("startRecent", s.startRecent)
             .putBoolean("restoreTabs", s.restoreTabs).putBoolean("openAppLinks", s.openAppLinks)
             .putBoolean("gpc", s.gpc).putBoolean("httpsOnly", s.httpsOnly).putBoolean("strictTracking", s.strictTracking)
-            .putBoolean("clearOnExit", s.clearOnExit).putString("permLocation", s.permLocation).putString("permCamera", s.permCamera)
+            .putBoolean("clearOnExit", s.clearOnExit).putBoolean("noHistory", s.noHistory)
+            .putBoolean("trackerBlock", s.trackerBlock).putBoolean("antiFingerprint", s.antiFingerprint).putString("permLocation", s.permLocation).putString("permCamera", s.permCamera)
             .putString("permMic", s.permMic).putString("autoplay", s.autoplay)
             .putBoolean("trustAllCerts", e.trustAllCerts)
             .putString("downloadDir", s.downloadDir).putString("theme", s.theme.name)

@@ -243,17 +243,5 @@ pre{white-space:pre-wrap;background:#8882;padding:10px;border-radius:8px}</style
         if (perms) ctx.app.browserStore.sites.keys.toList().forEach { ctx.app.browserStore.setSite(SiteSetting(it)) }
     }
 
-    /** 从 AMO 页面链接得到 .xpi 下载地址 */
-    suspend fun resolveAmo(url: String): String? = withContext(Dispatchers.IO) {
-        val u = url.trim()
-        if (u.substringBefore('?').endsWith(".xpi")) return@withContext u
-        val slug = Regex("addons\\.mozilla\\.org/(?:[^/]+/)?(?:firefox|android)/addon/([^/?#]+)").find(u)?.groupValues?.get(1) ?: return@withContext null
-        runCatching {
-            val c = java.net.URL("https://addons.mozilla.org/api/v5/addons/addon/$slug/").openConnection() as java.net.HttpURLConnection
-            c.connectTimeout = 15000; c.readTimeout = 20000
-            val j = JSONObject(c.inputStream.use { it.readBytes().decodeToString() })
-            j.getJSONObject("current_version").getJSONObject("file").getString("url")
-        }.getOrNull()
-    }
 
 }

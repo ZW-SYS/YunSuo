@@ -73,7 +73,10 @@ internal fun BrowserMenuSheet(
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
             // 顶部一行：后退 / 前进 / 书签星 / 刷新 / 设置
             item {
-                Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton({ act(onExit) }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        Icon(Icons.Rounded.Download, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("回云梭", fontSize = 13.sp)
+                    }
                     IconButton({ act { tab.session.goBack() } }, enabled = tab.canBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "后退") }
                     IconButton({ act { tab.session.goForward() } }, enabled = tab.canForward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "前进") }
                     val marked = page && b.store.isBookmarked(tab.url)
@@ -102,11 +105,20 @@ internal fun BrowserMenuSheet(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Toggle("强制长按菜单", Icons.Rounded.TouchApp, s.forceContextMenu, Modifier.weight(1f)) { v -> updateSettings(ctx) { it.copy(forceContextMenu = v) }; b.reloadSoon(tab) }
+                        // 普通标签不写历史（Cookie / 登录照常）；和无痕不同
+                        Toggle("不记录历史", Icons.Rounded.HistoryToggleOff, s.noHistory, Modifier.weight(1f)) { v ->
+                            updateSettings(ctx) { it.copy(noHistory = v) }
+                            Toast.makeText(ctx, if (v) "普通标签不再记录浏览历史（登录和 Cookie 照常保留）" else "恢复记录浏览历史", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 唯一的无痕入口：在普通标签和无痕标签之间切换（无痕 = 独立隐私会话，什么都不留）
                         Toggle("无痕模式", Icons.Rounded.VisibilityOff, tab.incognito, Modifier.weight(1f)) { _ ->
                             onDismiss()
                             if (tab.incognito) (b.tabs.lastOrNull { !it.incognito }?.let { b.select(it) } ?: b.newTab())
                             else (b.tabs.lastOrNull { it.incognito }?.let { b.select(it) } ?: b.newTab(incognito = true))
                         }
+                        Toggle("防指纹", Icons.Rounded.Fingerprint, s.antiFingerprint, Modifier.weight(1f)) { v -> updateSettings(ctx) { it.copy(antiFingerprint = v) }; b.reloadSoon(tab) }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -115,7 +127,7 @@ internal fun BrowserMenuSheet(
             item {
                 ActionGrid(listOf(
                     A("新建标签", Icons.Rounded.Add) { act { b.newTab(incognito = tab.incognito) } },
-                    A("切换隐身", Icons.Rounded.VisibilityOff) { act { b.newTab(incognito = !tab.incognito) } },
+                    A("新建无痕标签", Icons.Rounded.VisibilityOff) { act { b.newTab(incognito = true) } },
                     A("克隆标签", Icons.Rounded.ContentCopy) { needPage { b.cloneTab(tab) } },
                     A("复制所有标签链接", Icons.Rounded.Link) { act { copyText(ctx, b.tabs.filter { !it.isBlank }.joinToString("\n") { it.url }, "已复制 ${b.tabs.count { !it.isBlank }} 个链接") } },
                     A("所有标签加入书签", Icons.Rounded.BookmarkAdd) { act { val n = b.store.addBookmarks(b.tabs.filter { !it.isBlank }.map { Page(it.title.ifBlank { it.url }, it.url) }); Toast.makeText(ctx, "新加 $n 个书签", Toast.LENGTH_SHORT).show() } },
@@ -148,6 +160,7 @@ internal fun BrowserMenuSheet(
                         }
                     },
                     A("查看网页源码", Icons.Rounded.Code) { needPage { b.newTab("view-source:" + tab.url, tab.incognito) } },
+                    A("网页截图", Icons.Rounded.Screenshot) { needPage { b.screenshot(tab) } },
                     A("打印页面", Icons.Rounded.Print) { needPage { b.scope.launch { BrowserActions.print(b, tab) } } },
                     A("保存网页", Icons.Rounded.SaveAlt) { if (page) onDlg(DlgRef.SAVE) else needPage {} },
                     A("离线网页", Icons.Rounded.OfflinePin) { act { onNav(Screen.BrowserPage("offline")) } },
@@ -273,7 +286,7 @@ internal fun TabsSheet(b: BrowserController, onDismiss: () -> Unit) {
                         modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { b.select(t); onDismiss() }) {
                         Column(Modifier.padding(6.dp)) {
                             Row(Modifier.padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (t.isBlank) Icon(Icons.Rounded.Home, null, Modifier.size(16.dp)) else SiteIcon(t.url, t.title, 16.dp, 4.dp)
+                                if (t.isBlank) Icon(Icons.Rounded.Home, null, Modifier.size(16.dp)) else SiteIcon(t.url, t.title, 16.dp, 4.dp, fetch = !t.incognito)
                                 Spacer(Modifier.width(6.dp))
                                 Text(t.title.ifBlank { if (t.isBlank) "起始页" else t.host ?: t.url }, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -286,7 +299,7 @@ internal fun TabsSheet(b: BrowserController, onDismiss: () -> Unit) {
                                 val th = t.thumb
                                 if (th != null) Image(th.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
                                 else if (t.isBlank) Icon(Icons.Rounded.Bolt, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = .5f))
-                                else SiteIcon(t.url, t.title, 44.dp)
+                                else SiteIcon(t.url, t.title, 44.dp, fetch = !t.incognito)
                             }
                         }
                     }
@@ -341,7 +354,9 @@ internal fun LibrarySheet(b: BrowserController, history: Boolean, onDismiss: () 
 // ═══════════════════ 嗅探到的媒体 ═══════════════════
 
 @Composable
-internal fun MediaSheet(tab: Tab, onDismiss: () -> Unit, onPick: (Sniffed) -> Unit) {
+internal fun MediaSheet(tab: Tab, b: BrowserController? = null, onDismiss: () -> Unit, onPick: (Sniffed) -> Unit) {
+    // 打开时让页面再报一遍加载过的媒体（后退回来的页面、Service Worker 取的资源也能补上）
+    if (b != null) LaunchedEffect(tab.id) { b.rescanMedia(tab) }
     ModalBottomSheet(onDismiss) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
             Text("资源嗅探", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -349,14 +364,17 @@ internal fun MediaSheet(tab: Tab, onDismiss: () -> Unit, onPick: (Sniffed) -> Un
             Spacer(Modifier.height(10.dp))
             if (tab.media.isEmpty()) Text("还没发现音视频，试试先播放一下", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.heightIn(max = 480.dp)) {
-                items(tab.media.toList().sortedBy { order(it.type) }) { s ->
+                // 最新嗅探到的排最前（一次性链接旧的可能已经失效）
+                items(tab.media.toList().sortedWith(compareBy<Sniffed> { order(it.type) }.thenByDescending { it.time })) { s ->
                     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Pill(s.type, if (s.type in setOf("MP3", "M4A", "AAC", "FLAC", "WAV", "OGG", "OPUS")) Amber else Pink)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(s.url.substringBefore('?').substringAfterLast('/').ifBlank { s.url }, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, fontSize = 14.sp)
-                                Text(Uri.parse(s.url).host.orEmpty() + if (s.size > 0) " · ${Fmt.size(s.size)}" else "", maxLines = 1, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val ago = ((System.currentTimeMillis() - s.time) / 1000).coerceAtLeast(0)
+                                Text(Uri.parse(s.url).host.orEmpty() + (if (s.size > 0) " · ${Fmt.size(s.size)}" else "") + " · " + (if (ago < 60) "${ago} 秒前" else "${ago / 60} 分钟前"),
+                                    maxLines = 1, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             val ctx = LocalContext.current
                             IconButton({ copyText(ctx, s.url) }) { Icon(Icons.Rounded.ContentCopy, "复制", Modifier.size(18.dp)) }

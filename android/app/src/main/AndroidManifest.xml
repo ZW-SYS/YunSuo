@@ -111,6 +111,31 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- 第二个分享 / 打开入口「云梭浏览器」：在内置浏览器新标签里打开链接（像 1DM 的「1DM 浏览器」） -->
+        <activity
+            android:name=".BrowserEntryActivity"
+            android:exported="true"
+            android:label="@string/browser_label"
+            android:icon="@mipmap/ic_browser_entry"
+            android:roundIcon="@mipmap/ic_browser_entry"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="standard">
+            <intent-filter android:label="@string/browser_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter android:label="@string/browser_label">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".service.DownloadService"
             android:exported="false"

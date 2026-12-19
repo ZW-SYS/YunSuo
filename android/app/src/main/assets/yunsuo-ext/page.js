@@ -49,6 +49,17 @@
     addStyle('*{-webkit-touch-callout:default!important;-webkit-user-select:auto!important;user-select:auto!important}', '__ys_menu');
   }
 
+  // 防指纹：隐藏自动化痕迹（navigator.webdriver 恒为 false）
+  if (C.antiFp) {
+    try {
+      const W = window.wrappedJSObject;
+      const desc = new W.Object();
+      desc.get = exportFunction(function () { return false; }, W);
+      desc.configurable = true; desc.enumerable = true;
+      W.Object.defineProperty(W.Navigator.prototype, 'webdriver', desc);
+    } catch (e) {}
+  }
+
   // 成人站弹窗广告防护
   if (Array.isArray(C.adult)) {
     const AD = C.adult;

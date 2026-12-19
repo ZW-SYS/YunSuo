@@ -1,0 +1,21 @@
+云梭 YunSuo
+Copyright (c) 张云安 (ZW-SYS)
+Licensed under the GNU General Public License v3.0 (see LICENSE).
+
+This product includes third-party material:
+
+1. Obscura tracker domain list
+   Source: https://github.com/h4ckf0r0day/obscura
+           crates/obscura-net/src/pgl_domains.txt
+           (commit d72fb83335a206f74f59b50677bbd98b768c837a, fetched 2026-12-19)
+   Copyright (c) the Obscura authors.
+   Licensed under the Apache License, Version 2.0. A copy of the license is at
+   android/app/src/main/assets/adblock/LICENSE-obscura.txt and
+   http://www.apache.org/licenses/LICENSE-2.0
+   Used unmodified as the built-in "追踪器拦截" (tracker blocking) rule group,
+   file android/app/src/main/assets/adblock/obscura-trackers.txt (a comment header
+   naming the source was added; the 3520 domain lines are unchanged).
+   The Obscura repository does not ship a NOTICE file and its LICENSE carries no
+   named copyright holder, so the project authors are credited as above.
+   The file name suggests the list is derived from Peter Lowe's ad and tracking
+   server list (https://pgl.yoyo.org/adservers/).

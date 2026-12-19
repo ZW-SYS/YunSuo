@@ -43,6 +43,8 @@ object Gecko {
     private val seq = AtomicInteger(1)
     private val extWaiters = ArrayList<(WebExtension) -> Unit>()
     var listener: ExtensionListener? = null
+    /** 浏览器界面提供的安装确认框（返回用户是否同意） */
+    var installPromptUi: ((String) -> GeckoResult<Boolean>)? = null
     private lateinit var app: YunsuoApp
     private var syncedRules = -1
 
@@ -69,15 +71,17 @@ object Gecko {
             .contentBlocking(cb)
             .build()
         runtime = GeckoRuntime.create(app, rs)
-        // 从扩展页安装火狐插件：用户已经在我们的界面里确认过，这里直接同意（不授予隐身权限）
+        // 火狐扩展安装的权限确认。云梭自己的安装流程（ExtInstaller）已经弹过确认框，这里直接放行；
+        // 其他来源（例如网页触发的安装）弹确认框列出扩展名和权限。不授予隐身权限。
         runtime.webExtensionController.promptDelegate = object : WebExtensionController.PromptDelegate {
             override fun onInstallPromptRequest(extension: WebExtension, permissions: Array<out String>, origins: Array<out String>, data: Array<out String>): GeckoResult<WebExtension.PermissionPromptResponse> =
-                GeckoResult.fromValue(WebExtension.PermissionPromptResponse(true, false, false))
+                ExtInstaller.onInstallPrompt(extension, permissions, origins, data, installPromptUi).map { ok -> WebExtension.PermissionPromptResponse(ok == true, false, false) }
             override fun onUpdatePrompt(extension: WebExtension, permissions: Array<out String>, origins: Array<out String>, data: Array<out String>): GeckoResult<org.mozilla.geckoview.AllowOrDeny> = GeckoResult.allow()
             override fun onOptionalPrompt(extension: WebExtension, permissions: Array<out String>, origins: Array<out String>, data: Array<out String>): GeckoResult<org.mozilla.geckoview.AllowOrDeny> = GeckoResult.allow()
         }
+        applyFingerprint(s)
         AdBlock.onChanged = { main.post { syncRules() } }
-        AdBlock.configure(s.adultAdBlock, s.adCustomRules)
+        AdBlock.configure(s.adultAdBlock, s.adCustomRules, s.trackerBlock, app)
         AdBlock.init(app, s.adSubs)
         runtime.webExtensionController.ensureBuiltIn(EXT_URL, EXT_ID).accept({ e ->
             if (e == null) return@accept
@@ -162,6 +166,7 @@ object Gecko {
             .put("forceMenu", s.forceContextMenu)
             .put("dark", s.webDark)
             .put("hide", hide)
+            .put("antiFp", s.antiFingerprint)
         post(JSONObject().put("t", "page").put("page", page))
     }
 
@@ -189,9 +194,32 @@ object Gecko {
         r.setAllowInsecureConnections(if (s.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY else GeckoRuntimeSettings.ALLOW_ALL)
         r.contentBlocking.setAntiTracking(if (s.strictTracking) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT)
         r.contentBlocking.setEnhancedTrackingProtectionLevel(if (s.strictTracking) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT)
-        AdBlock.configure(s.adultAdBlock, s.adCustomRules)
+        applyFingerprint(s)
+        AdBlock.configure(s.adultAdBlock, s.adCustomRules, s.trackerBlock, app)
         syncCfg(); syncPage()
     }
+
+    /**
+     * 防指纹：GeckoView 162 的 Fingerprinting Protection（FPP）。开启时把全部防护目标打开（≈ resistFingerprinting），
+     * 但保留本地时区和深色模式偏好，避免网页时间显示错乱。关闭时恢复 Gecko 默认（只在无痕里开基础防护）。
+     */
+    private fun applyFingerprint(s: AppSettings) {
+        val r = runtime.settings
+        runCatching {
+            if (s.antiFingerprint) {
+                r.setFingerprintingProtection(true)
+                r.setFingerprintingProtectionPrivateBrowsing(true)
+                r.setFingerprintingProtectionOverrides("+AllTargets,-JSDateTimeUTC,-CSSPrefersColorScheme")
+            } else {
+                r.setFingerprintingProtection(false)
+                r.setFingerprintingProtectionPrivateBrowsing(true)
+                r.setFingerprintingProtectionOverrides("")
+            }
+        }.onFailure { Log.w(TAG, "防指纹设置失败", it) }
+    }
+
+    /** 关掉最后一个无痕标签时：让扩展删掉无痕 Cookie 容器里剩下的 Cookie（Gecko 也会在无痕会话全部关闭后自己清） */
+    fun clearPrivateCookies() { post(JSONObject().put("t", "clearPrivate")) }
 
     val ready get() = ::runtime.isInitialized
 

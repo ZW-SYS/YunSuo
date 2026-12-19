@@ -160,7 +160,11 @@ private fun MainPage(onNav: (Screen) -> Unit, browser: () -> BrowserController) 
         item {
             Group("隐私") {
                 Sw(Icons.Rounded.Shield, "拦截广告", "云梭自己的规则体系", s.adBlock) { v -> set { it.copy(adBlock = v) } }
+                Sw(Icons.Rounded.TrackChanges, "追踪器拦截", "${AdBlock.trackerCount} 个统计 / 分析 / 遥测域名（来自开源项目 Obscura，Apache-2.0），随广告拦截总开关生效", s.trackerBlock) { v -> set { it.copy(trackerBlock = v) } }
                 Sw(Icons.Rounded.Security, "严格的跟踪保护", "Gecko 增强型跟踪保护「严格」档；个别网站可能显示不全", s.strictTracking) { v -> set { it.copy(strictTracking = v) } }
+                Sw(Icons.Rounded.Fingerprint, "防指纹", "开启内核的指纹保护（Canvas / 字体 / 屏幕 / 硬件信息等），隐藏 navigator.webdriver；少数网站的验证码可能变难", s.antiFingerprint) { v -> set { it.copy(antiFingerprint = v) } }
+                Sw(Icons.Rounded.HistoryToggleOff, "不记录浏览历史", "普通标签照常保留登录和 Cookie，只是不写历史和「最近访问」。要什么都不留请用无痕标签", s.noHistory) { v -> set { it.copy(noHistory = v) } }
+                Row2(Icons.Rounded.VisibilityOff, "无痕标签", "独立的隐私会话：不写历史，Cookie、缓存只在内存里，关掉全部无痕标签即清除；不保存网站图标、不记住网站权限")
                 Sw(Icons.Rounded.DoNotDisturbOn, "告诉网站不要出售或分享我的数据", "发送全球隐私控制信号（GPC）", s.gpc) { v -> set { it.copy(gpc = v) } }
                 Sw(Icons.Rounded.Https, "仅 HTTPS 模式", "自动升级到 HTTPS，不支持的网站会先提示", s.httpsOnly) { v -> set { it.copy(httpsOnly = v) } }
                 Sw(Icons.Rounded.DeleteForever, "退出浏览器时清除数据", "Cookie、缓存、网站数据全部清除", s.clearOnExit) { v -> set { it.copy(clearOnExit = v) } }
@@ -234,6 +238,7 @@ private fun AdRulesPage() {
         item {
             Group("内置规则组") {
                 Row2(Icons.Rounded.Verified, "常见广告与统计", "${AdBlock.builtinCount} 个域名，始终启用")
+                Sw(Icons.Rounded.TrackChanges, "追踪器拦截", "${AdBlock.trackerCount} 个追踪 / 统计 / 遥测域名，来自开源无头浏览器 Obscura 内置列表（Apache-2.0）", s.trackerBlock) { v -> set { it.copy(trackerBlock = v) } }
                 Sw(Icons.Rounded.NoAdultContent, "成人网站弹窗广告", "${AdultAds.DOMAINS.size} 个广告联盟域名（ExoClick、JuicyAds、TrafficJunky、Adsterra、PopAds…）+ popunder / 点击跳转 / 透明遮罩 / 挽留对话框拦截", s.adultAdBlock) { v -> set { it.copy(adultAdBlock = v) } }
             }
         }
@@ -427,25 +432,21 @@ private fun ExtensionsPage(browser: () -> BrowserController, onOpenInBrowser: (S
             }
             if (f == null) { Toast.makeText(ctx, "读取文件失败", Toast.LENGTH_SHORT).show(); return@launch }
             busy = true
-            b.installExtension("file://${f.absolutePath}", org.mozilla.geckoview.WebExtensionController.INSTALLATION_METHOD_FROM_FILE) { busy = false }
+            b.installExtension("file://${f.absolutePath}") { busy = false }
         }
     }
     LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
         item {
             Group("安装扩展") {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("粘贴 addons.mozilla.org 的扩展页面链接或 .xpi 地址；也可以选本地 .xpi 文件。火狐正式版内核只能装有 Mozilla 签名的扩展。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("粘贴 addons.mozilla.org 的扩展页面链接或 .xpi 地址；也可以选本地 .xpi 文件。安装前会列出扩展需要的权限。火狐正式版内核只能装有 Mozilla 签名的扩展。下载扩展走云梭设置里的代理；国内网络连不上 AMO 下载地址时，可以开代理，或用电脑下载 .xpi 后「从文件安装」。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(link, { link = it }, placeholder = { Text("https://addons.mozilla.org/…/addon/…") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button({
                             busy = true
-                            scope.launch {
-                                val xpi = BrowserActions.resolveAmo(link)
-                                if (xpi == null) { busy = false; Toast.makeText(ctx, "认不出这个链接", Toast.LENGTH_SHORT).show(); return@launch }
-                                b.installExtension(xpi) { ok -> busy = false; if (ok) link = "" }
-                            }
+                            b.installExtension(link.trim()) { ok -> busy = false; if (ok) link = "" }
                         }, enabled = !busy && link.isNotBlank()) { Text("安装") }
                         OutlinedButton({ pickXpi.launch(arrayOf("application/x-xpinstall", "application/zip", "application/octet-stream", "*/*")) }, enabled = !busy) { Text("从文件安装") }
                     }
